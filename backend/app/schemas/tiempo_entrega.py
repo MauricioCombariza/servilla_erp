@@ -11,12 +11,13 @@ class GuiaTiempoEntregaRow(BaseModel):
     mensajero: str | None
     devoluciones: int | None  # None = tracking sin consultar
     reprogramaciones: int | None  # incluidas en devoluciones; descuentan 5 días
-    fecha_inicial: datetime | None  # llegada a la estación (tracking iMile)
+    fecha_inicial: datetime | None  # llegada a la estación (tracking) o escaneo en bodega
     fecha_entrega: datetime
     horas_reales: float | None
     horas_ajustadas: float | None
     cumple: bool | None  # None = falta el tracking para calcularlo
     alertas: list[str]  # calidad de datos: sin_tracking, negativo, mas_7_dias, ajuste_al_piso
+    fuente_inicio: str | None  # "tracking" | "bodega" (≤ 2 días, sin consultar el tracking) | None
 
 
 class ResumenTiempoEntrega(BaseModel):
@@ -37,6 +38,7 @@ class ResumenTiempoEntrega(BaseModel):
     con_devoluciones: int
     porcentaje_con_devoluciones: float | None
     cumplen_sin_descuento: int
+    sin_revisar_tracking: int  # ≤ 2 días desde la bodega: cumplen sin consultar el tracking
     porcentaje_cumple_sin_descuento: float | None
     alertas: dict[str, int]
 

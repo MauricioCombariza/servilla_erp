@@ -21,7 +21,9 @@ Lo aprendido en la primera corrida real (2026-11-20, ~700 guías seguidas, ningu
     detiene la corrida (el resto queda para la próxima carga).
 
 Después de cada carga masiva del informe Delivered se consultan las guías entregadas que
-aún no tienen tracking (completar_tracking_pendiente). Se apaga con
+aún no tienen tracking (completar_tracking_pendiente). Solo las que pasan de 2 días desde el
+escaneo en bodega: con 48 h o menos cumplen el ANS con o sin descuento, así que el tracking
+no cambia el resultado (ver tiempo_entrega_service). Se apaga con
 IMILE_TRACKING_ACTIVO=false (por defecto).
 """
 import asyncio
@@ -37,6 +39,7 @@ from sqlalchemy import text
 from app.database import AsyncSessionLocal
 from app.services.imile_sesion import ImileSesion, imile_sesion
 from app.services.imile_tula import ImileConsultaError, encabezados_api
+from app.services.tiempo_entrega_service import ANS_HORAS, SQL_INICIO_BODEGA
 
 logger = logging.getLogger(__name__)
 
@@ -310,11 +313,13 @@ imile_tracking = ImileTracking()
 
 # ── Completar el tracking de las guías entregadas ────────────────────────────
 
-_PENDIENTES = text("""
-    SELECT serial FROM seriales_gestion
-    WHERE fecha_entrega IS NOT NULL AND novedades_imile IS NULL
-      AND tracking_intentos < :max_intentos
-    ORDER BY tracking_intentos, fecha_entrega DESC
+_PENDIENTES = text(f"""
+    SELECT sg.serial FROM seriales_gestion sg
+    WHERE sg.fecha_entrega IS NOT NULL AND sg.novedades_imile IS NULL
+      AND sg.tracking_intentos < :max_intentos
+      -- Solo las de más de 2 días desde la bodega: las demás cumplen sin el tracking
+      AND sg.fecha_entrega - {SQL_INICIO_BODEGA} > make_interval(hours => :ans_horas)
+    ORDER BY sg.tracking_intentos, sg.fecha_entrega DESC
     LIMIT :limite
 """)
 
@@ -348,6 +353,7 @@ async def completar_tracking_pendiente(
     consulta: ImileTracking = imile_tracking, limite: int = _MAX_POR_CORRIDA
 ) -> ResumenTracking:
     """Consulta el tracking de las guías entregadas que aún no lo tienen y lo guarda.
+    Solo las de más de 2 días desde el escaneo en bodega (las demás cumplen sin él).
     Si ya hay una corrida en curso (dos cargas seguidas), no arranca otra."""
     resumen = ResumenTracking()
     if _en_curso.locked():
@@ -356,7 +362,8 @@ async def completar_tracking_pendiente(
         # Solo guías entregadas (tracking final) y sin tracking guardado: una vez guardado,
         # nunca se vuelve a consultar
         guias = list((await db.execute(
-            _PENDIENTES, {"limite": limite, "max_intentos": MAX_INTENTOS})).scalars())
+            _PENDIENTES, {"limite": limite, "max_intentos": MAX_INTENTOS,
+                          "ans_horas": ANS_HORAS})).scalars())
         if not guias:
             return resumen
         resumen.consultadas = len(guias)
