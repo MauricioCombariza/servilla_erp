@@ -53,6 +53,9 @@ services:
       # Apagado, solo se le pide a quien ya lo configuró.
       MFA_OBLIGATORIO:   ${MFA_OBLIGATORIO:-false}
       MFA_CLAVE_CIFRADO: ${MFA_CLAVE_CIFRADO:-}
+      # Llave del script de revisión de correos: solo sube propuestas a Seguimiento > Desde correo.
+      # Vacía = recepción apagada. Va en infra/.env.
+      SEGUIMIENTO_PROPUESTAS_LLAVE: ${SEGUIMIENTO_PROPUESTAS_LLAVE:-}
     volumes:
       # Sesión de iMile (app/services/imile_sesion.py): sobrevive a reinicios del
       # contenedor, así no hay que volver a iniciar sesión (~30 s) cada vez
