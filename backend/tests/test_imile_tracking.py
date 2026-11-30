@@ -6,7 +6,8 @@ Verifica que:
   2. La llegada a la estación es el "Arrived" de la .DS, no el del HUB ni el del centro.
   3. Una guía que iMile no tiene queda como no encontrada.
   4. completar_tracking_pendiente guarda llegada y novedades solo en guías entregadas
-     sin tracking, y deja en NULL las que iMile no encontró.
+     sin tracking, y deja en NULL las que iMile no encontró. No consulta las entregadas en
+     2 días o menos desde la bodega (cumplen con o sin descuento).
   5. Se mandan los encabezados de la página de seguimiento (resource-code, front-sec y
      hubcode copiados de la página): sin ellos iMile real responde "Unauthorized".
   6. Si iMile está ocupado se espera y se reintenta; si sigue, se detiene la corrida y las
@@ -15,7 +16,7 @@ Verifica que:
      la misma guía; si sigue vencido, se detiene sin gastar intentos de las guías.
 """
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import text
@@ -189,7 +190,10 @@ _GUIAS = {
     "FAKE-TRK-0NOV": datetime(2026, 11, 18, 9, 3, 56, tzinfo=_BOGOTA),    # entregada, sin novedades
     "FAKE-TRK-NOEXISTE": datetime(2026, 11, 18, 10, 0, tzinfo=_BOGOTA),   # entregada, iMile no la tiene
     "FAKE-TRK-SINENTREGA": None,                                          # no entregada: no se consulta
+    "FAKE-TRK-RAPIDA": datetime(2026, 11, 18, 15, 0, tzinfo=_BOGOTA),     # ≤ 2 días: no se consulta
 }
+# Día de escaneo (f_esc): las demás llegaron el 10, más de 2 días antes de la entrega
+_F_ESC = {"FAKE-TRK-RAPIDA": date(2026, 11, 18)}
 
 
 @pytest.fixture
@@ -201,9 +205,9 @@ async def seriales():
                 INSERT INTO seriales_gestion
                     (serial, orden, planilla, f_esc, cod_men, tipo_gestion, tipo_envio,
                      ambito, estado, origen, fecha_entrega)
-                VALUES (:s, 'IM20261118', 'IM20261118', '2026-11-18', '0000', 'Entrega',
+                VALUES (:s, 'IM20261118', 'IM20261118', :f, '0000', 'Entrega',
                         'paquete', 'bogota', 'pendiente', 'manual', :e)
-            """), {"s": serial, "e": entrega})
+            """), {"s": serial, "e": entrega, "f": _F_ESC.get(serial, date(2026, 11, 10))})
         await db.commit()
     yield
     async with AsyncSessionLocal() as db:
@@ -224,6 +228,7 @@ async def test_completar_guarda_llegada_y_novedades(sesion, seriales):
     assert resumen.guardadas == 2
     assert resumen.sin_tracking == 1
     assert "FAKE-TRK-SINENTREGA" not in _FakeImile.consultas_tracking
+    assert "FAKE-TRK-RAPIDA" not in _FakeImile.consultas_tracking
 
     async with AsyncSessionLocal() as db:
         filas = {r.serial: r for r in (await db.execute(text(
@@ -239,6 +244,7 @@ async def test_completar_guarda_llegada_y_novedades(sesion, seriales):
     assert filas["FAKE-TRK-0NOV"].novedades_imile == []
     assert filas["FAKE-TRK-NOEXISTE"].novedades_imile is None  # se reintenta en la próxima carga
     assert filas["FAKE-TRK-SINENTREGA"].novedades_imile is None
+    assert filas["FAKE-TRK-RAPIDA"].novedades_imile is None
 
     # Segunda corrida: solo se reintenta la que iMile no encontró
     _FakeImile.consultas_tracking.clear()
@@ -305,7 +311,7 @@ async def test_corrida_detenida_deja_las_guias_pendientes(sesion, seriales):
         nulos = (await db.execute(text(
             "SELECT count(*) FROM seriales_gestion WHERE serial LIKE 'FAKE-TRK-%' AND novedades_imile IS NULL"
         ))).scalar()
-    assert nulos == 4
+    assert nulos == 5
 
 
 def test_novedades_se_guardan_como_json_legible():

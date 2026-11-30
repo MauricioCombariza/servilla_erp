@@ -9,15 +9,22 @@ Verifica que:
   5. El Excel se descarga.
   6. Calidad de datos: alertas por guía; las de llegada posterior a la entrega no se miden.
   7. Línea base: mediana, percentil 90 y % que cumple sin descuento.
+  8. Sin tracking y ≤ 2 días desde el escaneo en bodega (tula o, si no, f_esc a las 00:00):
+     cumple, medida desde la bodega con 0 devoluciones. Con más de 2 días sigue sin tracking.
 """
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import text
 
 from app.database import AsyncSessionLocal
-from app.services.tiempo_entrega_service import _percentil, calcular, detectar_alertas
+from app.services.tiempo_entrega_service import (
+    _percentil,
+    calcular,
+    detectar_alertas,
+    necesita_tracking,
+)
 
 _BOG = timezone(timedelta(hours=-5))
 _NOV = [{"hora": "2026-11-17T12:54:00-05:00", "motivo": "Uncontactable-No Answer/Switched off"}]
@@ -31,8 +38,14 @@ _GUIAS = {
     "TE-TEST-1DEV": (datetime(2026, 11, 16, 8, 0, tzinfo=_BOG), datetime(2026, 11, 18, 20, 0, tzinfo=_BOG), _NOV),
     # 50 h sin devoluciones → no cumple
     "TE-TEST-LENTA": (datetime(2026, 11, 16, 7, 0, tzinfo=_BOG), datetime(2026, 11, 18, 9, 0, tzinfo=_BOG), []),
-    # Entregada, todavía sin tracking
+    # Entregada, todavía sin tracking y con más de 2 días desde la bodega (f_esc del 15)
     "TE-TEST-SINTRK": (None, datetime(2026, 11, 18, 10, 0, tzinfo=_BOG), None),
+    # Sin tracking, escaneada en tula 30 h antes de la entrega → cumple desde la bodega
+    "TE-TEST-BODEGA": (None, datetime(2026, 11, 18, 16, 0, tzinfo=_BOG), None),
+    # Sin tracking ni tula, f_esc del mismo día → 12 h desde las 00:00 → cumple
+    "TE-TEST-FESC": (None, datetime(2026, 11, 19, 12, 0, tzinfo=_BOG), None),
+    # Sin tracking, tula 60 h antes de la entrega (aunque f_esc sea del día): falta el tracking
+    "TE-TEST-BODEGA60": (None, datetime(2026, 11, 19, 12, 0, tzinfo=_BOG), None),
     # Entregada el 19 a las 23:30 de Bogotá (ya es 20 en UTC): está dentro de un rango hasta el 19
     "TE-TEST-NOCHE": (datetime(2026, 11, 19, 20, 0, tzinfo=_BOG), datetime(2026, 11, 19, 23, 30, tzinfo=_BOG), []),
     # 146 h con 1 reprogramación → 146 − 120 = 26 h → cumple (con 24 h no cumpliría)
@@ -46,6 +59,12 @@ _GUIAS = {
     # Entregada fuera del rango
     "TE-TEST-FUERA": (datetime(2026, 11, 1, 8, 0, tzinfo=_BOG), datetime(2026, 11, 2, 8, 0, tzinfo=_BOG), []),
 }
+# f_esc distinto al del día por defecto (2026-11-18)
+_F_ESC = {"TE-TEST-SINTRK": "2026-11-15", "TE-TEST-BODEGA": "2026-11-15", "TE-TEST-FESC": "2026-11-19",
+          "TE-TEST-BODEGA60": "2026-11-19"}
+# Escaneo en bodega (tula_seriales.fecha_escaneo)
+_TULA = {"TE-TEST-BODEGA": datetime(2026, 11, 17, 10, 0, tzinfo=_BOG),
+         "TE-TEST-BODEGA60": datetime(2026, 11, 17, 0, 0, tzinfo=_BOG)}
 
 
 def test_calcular():
@@ -58,6 +77,13 @@ def test_calcular():
     # Nunca negativo
     assert calcular(llegada, llegada + timedelta(hours=9.5), 1) == (9.5, 0.0, True)
     assert calcular(llegada, llegada, None) == (None, None, None)
+
+
+def test_necesita_tracking():
+    entrega = datetime(2026, 11, 18, 10, 0, tzinfo=_BOG)
+    assert necesita_tracking(entrega - timedelta(hours=48), entrega) is False  # 48 h exactas cumplen
+    assert necesita_tracking(entrega - timedelta(hours=48, minutes=1), entrega) is True
+    assert necesita_tracking(None, entrega) is None
 
 
 def test_detectar_alertas():
@@ -99,21 +125,35 @@ async def auth_headers(client):
 
 @pytest.fixture(scope="module")
 async def guias():
-    async with AsyncSessionLocal() as db:
+    async def borrar(db):
         await db.execute(text("DELETE FROM seriales_gestion WHERE serial LIKE 'TE-TEST-%'"))
+        await db.execute(text("DELETE FROM tulas WHERE codigo = 'TE-TEST-TULA'"))  # cascada a tula_seriales
+
+    async with AsyncSessionLocal() as db:
+        await borrar(db)
         for serial, (llegada, entrega, novedades) in _GUIAS.items():
             await db.execute(text("""
                 INSERT INTO seriales_gestion
                     (serial, orden, planilla, f_esc, cod_men, tipo_gestion, tipo_envio, ambito,
                      estado, origen, fecha_llegada_ds, fecha_entrega, novedades_imile)
-                VALUES (:s, 'IM20261118', 'IM20261118', '2026-11-18', '0000', 'Entrega', 'paquete',
+                VALUES (:s, 'IM20261118', 'IM20261118', :f, '0000', 'Entrega', 'paquete',
                         'bogota', 'pendiente', 'manual', :l, :e, CAST(:n AS JSONB))
-            """), {"s": serial, "l": llegada, "e": entrega,
+            """), {"s": serial, "f": date.fromisoformat(_F_ESC.get(serial, "2026-11-18")),
+                   "l": llegada, "e": entrega,
                    "n": None if novedades is None else json.dumps(novedades)})
+        tula_id = (await db.execute(text("""
+            INSERT INTO tulas (codigo, sin_etiqueta, estado, usuario, fecha)
+            VALUES ('TE-TEST-TULA', FALSE, 'cerrada', 'te_test', '2026-11-17') RETURNING id
+        """))).scalar()
+        for serial, escaneo in _TULA.items():
+            await db.execute(text("""
+                INSERT INTO tula_seriales (tula_id, serial, en_tabla, fecha_escaneo)
+                VALUES (:t, :s, TRUE, :f)
+            """), {"t": tula_id, "s": serial, "f": escaneo})
         await db.commit()
     yield
     async with AsyncSessionLocal() as db:
-        await db.execute(text("DELETE FROM seriales_gestion WHERE serial LIKE 'TE-TEST-%'"))
+        await borrar(db)
         await db.commit()
 
 
@@ -125,7 +165,18 @@ async def test_informe_por_rango(client, auth_headers, guias):
     por_guia = {g["serial"]: g for g in data["guias"] if g["serial"].startswith("TE-TEST-")}
 
     assert set(por_guia) == {"TE-TEST-RAPIDA", "TE-TEST-1DEV", "TE-TEST-LENTA", "TE-TEST-SINTRK", "TE-TEST-NOCHE",
-                             "TE-TEST-REPROG", "TE-TEST-MISMODIA", "TE-TEST-NEGATIVO", "TE-TEST-LARGA"}
+                             "TE-TEST-REPROG", "TE-TEST-MISMODIA", "TE-TEST-NEGATIVO", "TE-TEST-LARGA",
+                             "TE-TEST-BODEGA", "TE-TEST-FESC", "TE-TEST-BODEGA60"}
+
+    # ≤ 2 días desde la bodega, sin tracking: cumple con 0 devoluciones (la tula gana a f_esc)
+    bod = por_guia["TE-TEST-BODEGA"]
+    assert (bod["fuente_inicio"], bod["devoluciones"], bod["horas_reales"], bod["cumple"], bod["alertas"]) \
+        == ("bodega", 0, 30.0, True, [])
+    fesc = por_guia["TE-TEST-FESC"]
+    assert (fesc["fuente_inicio"], fesc["horas_reales"], fesc["cumple"]) == ("bodega", 12.0, True)
+    b60 = por_guia["TE-TEST-BODEGA60"]
+    assert (b60["fuente_inicio"], b60["cumple"], b60["alertas"]) == (None, None, ["sin_tracking"])
+    assert por_guia["TE-TEST-1DEV"]["fuente_inicio"] == "tracking"
 
     dev = por_guia["TE-TEST-1DEV"]
     assert (dev["devoluciones"], dev["horas_reales"], dev["horas_ajustadas"], dev["cumple"]) == (1, 60.0, 36.0, True)
@@ -149,17 +200,19 @@ async def test_informe_por_rango(client, auth_headers, guias):
     if len(data["guias"]) == len(por_guia):
         res = data["resumen"]
         # NEGATIVO tiene tracking pero no se mide; LARGA sí se mide
+        # con_tracking incluye las 2 medidas desde la bodega (BODEGA y FESC)
         assert (res["total"], res["con_tracking"], res["sin_tracking"], res["medidas"], res["cumplen"]) \
-            == (9, 8, 1, 7, 5)
-        assert res["porcentaje_cumple"] == 71.4
+            == (12, 10, 2, 9, 7)
+        assert res["sin_revisar_tracking"] == 2
+        assert res["porcentaje_cumple"] == 77.8
         assert res["con_devoluciones"] == 3
-        assert res["porcentaje_con_devoluciones"] == 42.9
-        # Reales medidas: 2 · 3,5 · 9,7 · 50 · 60 · 146 · 200
-        assert (res["mediana_horas_reales"], res["p90_horas_reales"]) == (50.0, 167.6)
-        # Ajustadas medidas: 0 · 2 · 3,5 · 26 · 36 · 50 · 200
-        assert (res["mediana_horas_ajustadas"], res["p90_horas_ajustadas"]) == (26.0, 110.0)
-        assert (res["cumplen_sin_descuento"], res["porcentaje_cumple_sin_descuento"]) == (3, 42.9)
-        assert res["alertas"] == {"sin_tracking": 1, "negativo": 1, "mas_7_dias": 1, "ajuste_al_piso": 1}
+        assert res["porcentaje_con_devoluciones"] == 33.3
+        # Reales medidas: 2 · 3,5 · 9,7 · 12 · 30 · 50 · 60 · 146 · 200
+        assert (res["mediana_horas_reales"], res["p90_horas_reales"]) == (30.0, 156.8)
+        # Ajustadas medidas: 0 · 2 · 3,5 · 12 · 26 · 30 · 36 · 50 · 200
+        assert (res["mediana_horas_ajustadas"], res["p90_horas_ajustadas"]) == (26.0, 80.0)
+        assert (res["cumplen_sin_descuento"], res["porcentaje_cumple_sin_descuento"]) == (5, 55.6)
+        assert res["alertas"] == {"sin_tracking": 2, "negativo": 1, "mas_7_dias": 1, "ajuste_al_piso": 1}
 
 
 async def test_rango_invertido(client, auth_headers):

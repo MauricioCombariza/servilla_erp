@@ -6,12 +6,14 @@ export interface GuiaTiempoEntrega {
   mensajero: string | null;
   devoluciones: number | null; // null = tracking sin consultar
   reprogramaciones: number | null; // incluidas en devoluciones; descuentan 5 días
-  fecha_inicial: string | null; // llegada a la estación (tracking iMile)
+  fecha_inicial: string | null; // llegada a la estación (tracking) o escaneo en bodega
   fecha_entrega: string;
   horas_reales: number | null;
   horas_ajustadas: number | null;
   cumple: boolean | null; // null = falta el tracking
   alertas: AlertaTiempoEntrega[];
+  // "bodega" = ≤ 2 días desde el escaneo en bodega: cumple sin consultar el tracking
+  fuente_inicio: "tracking" | "bodega" | null;
 }
 
 export type AlertaTiempoEntrega = "sin_tracking" | "negativo" | "mas_7_dias" | "ajuste_al_piso";
@@ -40,6 +42,7 @@ export interface ResumenTiempoEntrega {
   porcentaje_con_devoluciones: number | null;
   cumplen_sin_descuento: number;
   porcentaje_cumple_sin_descuento: number | null;
+  sin_revisar_tracking: number; // ≤ 2 días desde la bodega: cumplen sin consultar el tracking
   alertas: Record<AlertaTiempoEntrega, number>;
 }
 

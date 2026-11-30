@@ -115,7 +115,8 @@ export function TiempoEntregaPage() {
             Guías entregadas en el rango (por fecha de entrega). Tiempo real = horas seguidas desde la llegada
             a la estación hasta la entrega. Cumple si el tiempo real menos {data?.descuento_horas ?? 24} h por
             cada devolución ({(data?.descuento_reprogramacion_horas ?? 120) / 24} días si es una reprogramación),
-            sin bajar de 0, es de {data?.ans_horas ?? 48} h o menos.
+            sin bajar de 0, es de {data?.ans_horas ?? 48} h o menos. El tracking solo se revisa si pasan más de
+            2 días desde el escaneo en bodega; si no, la guía cumple y se mide desde la bodega.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -162,7 +163,8 @@ export function TiempoEntregaPage() {
             <Tarjeta titulo="Tiempo ajustado promedio" valor={`${horas(r.promedio_horas_ajustadas)} h`}
                      detalle={`Mediana ${horas(r.mediana_horas_ajustadas)} h · P90 ${horas(r.p90_horas_ajustadas)} h`} />
             <Tarjeta titulo="Guías entregadas" valor={r.total.toLocaleString("es-CO")}
-                     detalle={r.sin_tracking ? `${r.sin_tracking} sin tracking todavía` : "Todas con tracking"} />
+                     detalle={`${r.sin_revisar_tracking.toLocaleString("es-CO")} en ≤ 2 días sin revisar tracking · ${
+                       r.sin_tracking ? `${r.sin_tracking} sin tracking todavía` : "ninguna pendiente"}`} />
             <Tarjeta titulo="Con devoluciones" valor={r.con_devoluciones.toLocaleString("es-CO")}
                      detalle={`${porcentaje(r.porcentaje_con_devoluciones)} de las medidas`}
                      tono="text-amber-700" />
@@ -224,7 +226,15 @@ export function TiempoEntregaPage() {
                           </span>
                         )}
                       </td>
-                      <td className="px-3 py-1.5 whitespace-nowrap">{formatoFechaHora(g.fecha_inicial)}</td>
+                      <td className="px-3 py-1.5 whitespace-nowrap">
+                        {formatoFechaHora(g.fecha_inicial)}
+                        {g.fuente_inicio === "bodega" && (
+                          <span className="ml-1 text-xs text-gray-400"
+                                title="≤ 2 días desde el escaneo en bodega: no se revisó el tracking">
+                            (bodega)
+                          </span>
+                        )}
+                      </td>
                       <td className="px-3 py-1.5 whitespace-nowrap">{formatoFechaHora(g.fecha_entrega)}</td>
                       <td className="px-3 py-1.5 text-right">{horas(g.horas_reales)}</td>
                       <td className="px-3 py-1.5 text-right">{horas(g.horas_ajustadas)}</td>
