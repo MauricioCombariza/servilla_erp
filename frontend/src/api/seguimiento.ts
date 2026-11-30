@@ -157,6 +157,32 @@ export interface Resumen {
   proyectos: { id: number; nombre: string; categoria: CategoriaProyecto; avance: number; demoradas: number }[];
 }
 
+export interface Propuesta {
+  id: number;
+  titulo: string;
+  descripcion: string | null;
+  fecha_programada: string;
+  fecha_limite: string | null;
+  prioridad: Prioridad;
+  origen: string;
+  lote: string;
+  created_at: string;
+}
+
+export interface PropuestasPendientes {
+  ultima_recepcion: string | null;
+  pendientes: Propuesta[];
+}
+
+export interface PropuestaAprobar {
+  titulo?: string;
+  descripcion?: string | null;
+  fecha_programada?: string;
+  fecha_limite?: string | null;
+  prioridad?: Prioridad;
+  responsable_id?: number | null;
+}
+
 export interface FiltroTareas {
   responsable_id?: number;
   proyecto_id?: number;
@@ -191,6 +217,10 @@ export const seguimientoApi = {
     id: number,
     body: { tareas: TareaDistribuir[]; fecha_inicio?: string; fecha_fin?: string; secuencial: boolean; aplicar: boolean },
   ) => api.post<DistribuirResponse>(`${B}/proyectos/${id}/distribuir`, body),
+
+  propuestas: () => api.get<PropuestasPendientes>(`${B}/propuestas`),
+  aprobarPropuesta: (id: number, body: PropuestaAprobar) => api.post<Tarea>(`${B}/propuestas/${id}/aprobar`, body),
+  descartarPropuesta: (id: number) => api.post(`${B}/propuestas/${id}/descartar`),
 
   recurrentes: () => api.get<Recurrente[]>(`${B}/recurrentes`),
   crearRecurrente: (body: RecurrenteInput) => api.post<Recurrente>(`${B}/recurrentes`, body),

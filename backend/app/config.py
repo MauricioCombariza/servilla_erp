@@ -36,6 +36,11 @@ class Settings(BaseSettings):
     clave_min_largo: int = 12
     clave_historial: int = 5  # no se puede repetir ninguna de las últimas N claves
 
+    # Llave del script que sube propuestas de tareas (revisión de correos) a Seguimiento.
+    # Solo permite crear propuestas; las tareas reales las aprueba un administrador en la
+    # página. Vacía = recepción apagada. Generar: python -c "import secrets;print(secrets.token_urlsafe(32))"
+    seguimiento_propuestas_llave: str = ""
+
     allowed_origins: str = "http://localhost:5173"
     environment: str = "development"
 

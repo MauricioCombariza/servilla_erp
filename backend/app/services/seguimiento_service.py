@@ -26,7 +26,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from app.models.seguimiento import Proyecto, TareaRecurrente, TareaSeguimiento
+from app.models.seguimiento import PropuestaTarea, Proyecto, TareaRecurrente, TareaSeguimiento
 from app.models.usuarios import Usuario
 from app.services.calendario_service import es_domingo_o_festivo
 
@@ -747,3 +747,79 @@ async def eliminar_recurrente(db: AsyncSession, user: dict, rec_id: int, hoy: da
     await db.delete(r)  # las tareas pasadas quedan como historial (recurrente_id → NULL)
     await db.commit()
 
+
+
+# ── Propuestas (revisión de correos) ────────────────────────────────────────
+# Llegan por la llave de servicio y solo las ve y resuelve un administrador: salen de un
+# buzón personal. Duplicada = mismo título (sin mayúsculas) y fecha que otra propuesta en
+# cualquier estado o que una tarea existente, así reenviar un lote no repite lo ya resuelto.
+
+async def _ya_existe(db: AsyncSession, titulo: str, fecha: date) -> bool:
+    t = titulo.strip().lower()
+    prop = await db.scalar(select(PropuestaTarea.id).where(
+        func.lower(func.trim(PropuestaTarea.titulo)) == t, PropuestaTarea.fecha_programada == fecha).limit(1))
+    if prop:
+        return True
+    return bool(await db.scalar(select(TareaSeguimiento.id).where(
+        func.lower(func.trim(TareaSeguimiento.titulo)) == t, TareaSeguimiento.fecha_programada == fecha).limit(1)))
+
+
+async def recibir_propuestas(db: AsyncSession, lote: str, origen: str, propuestas: list[dict]) -> dict:
+    creadas = 0
+    vistas: set[tuple[str, date]] = set()
+    for p in propuestas:
+        clave = (p["titulo"].strip().lower(), p["fecha_programada"])
+        if clave in vistas or await _ya_existe(db, p["titulo"], p["fecha_programada"]):
+            continue
+        vistas.add(clave)
+        db.add(PropuestaTarea(**p, lote=lote, origen=origen, estado="pendiente"))
+        creadas += 1
+    await db.commit()
+    return {"recibidas": len(propuestas), "creadas": creadas, "duplicadas": len(propuestas) - creadas}
+
+
+async def listar_propuestas(db: AsyncSession, user: dict) -> dict:
+    if not es_admin(user):
+        raise _prohibido()
+    pendientes = (await db.scalars(
+        select(PropuestaTarea).where(PropuestaTarea.estado == "pendiente")
+        .order_by(case({"critica": 0, "alta": 1, "media": 2, "baja": 3}, value=PropuestaTarea.prioridad, else_=4),
+                  PropuestaTarea.fecha_programada, PropuestaTarea.id)
+    )).all()
+    ultima = await db.scalar(select(func.max(PropuestaTarea.created_at)))
+    return {"ultima_recepcion": ultima, "pendientes": pendientes}
+
+
+async def _propuesta_pendiente(db: AsyncSession, user: dict, pid: int) -> PropuestaTarea:
+    if not es_admin(user):
+        raise _prohibido()
+    p = await db.get(PropuestaTarea, pid)
+    if p is None:
+        raise _no_existe("La propuesta")
+    if p.estado != "pendiente":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"La propuesta ya está {p.estado}")
+    return p
+
+
+async def aprobar_propuesta(db: AsyncSession, user: dict, pid: int, cambios: dict, hoy: date) -> dict:
+    p = await _propuesta_pendiente(db, user, pid)
+    datos = {"titulo": p.titulo, "descripcion": p.descripcion, "fecha_programada": p.fecha_programada,
+             "fecha_limite": p.fecha_limite, "prioridad": p.prioridad} | cambios
+    if datos["fecha_limite"] and datos["fecha_limite"] < datos["fecha_programada"]:
+        raise HTTPException(status_code=400, detail="La fecha límite no puede ser anterior a la programada")
+    datos["responsable_id"] = datos.get("responsable_id") or user.get("id")
+    await _validar_usuario(db, datos["responsable_id"])
+    await _validar_proyecto(db, datos.get("proyecto_id"))
+    t = TareaSeguimiento(**datos, creado_por=user.get("id"), estado="pendiente")
+    db.add(t)
+    await db.flush()
+    p.estado, p.tarea_id = "aprobada", t.id
+    p.resuelta_por, p.resuelta_en = user.get("id"), datetime.now(TZ)
+    await db.commit()
+    return await tarea_out(db, t.id, hoy)
+
+
+async def descartar_propuesta(db: AsyncSession, user: dict, pid: int) -> None:
+    p = await _propuesta_pendiente(db, user, pid)
+    p.estado, p.resuelta_por, p.resuelta_en = "descartada", user.get("id"), datetime.now(TZ)
+    await db.commit()

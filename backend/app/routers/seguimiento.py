@@ -1,9 +1,12 @@
+import hashlib
+import hmac
 from datetime import date, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import require_page
+from app.config import settings
 from app.database import get_db
 from app.schemas.seguimiento import (
     CategoriaProyecto,
@@ -11,6 +14,10 @@ from app.schemas.seguimiento import (
     DistribuirResponse,
     EstadoProyecto,
     EstadoTarea,
+    PropuestaAprobar,
+    PropuestasLote,
+    PropuestasLoteResultado,
+    PropuestasPendientes,
     ProyectoCreate,
     ProyectoDetalle,
     ProyectoOut,
@@ -191,3 +198,39 @@ async def actualizar_recurrente(rec_id: int, body: RecurrenteUpdate, db: AsyncSe
 @router.delete("/recurrentes/{rec_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def eliminar_recurrente(rec_id: int, db: AsyncSession = Depends(get_db), user: dict = _auth):
     await svc.eliminar_recurrente(db, user, rec_id, svc.hoy_bogota())
+
+
+# ── Propuestas (revisión de correos) ────────────────────────────────────────
+
+def _llave_servicio(x_llave_servicio: str = Header(default="")) -> None:
+    """Llave del script de correos: solo deja subir propuestas, nunca crear tareas."""
+    llave = settings.seguimiento_propuestas_llave
+    if not llave:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Recepción de propuestas apagada")
+    if not hmac.compare_digest(hashlib.sha256(x_llave_servicio.encode()).digest(),
+                               hashlib.sha256(llave.encode()).digest()):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Llave inválida")
+
+
+@router.post("/propuestas/lote", response_model=PropuestasLoteResultado,
+             dependencies=[Depends(_llave_servicio)])
+async def recibir_propuestas(body: PropuestasLote, db: AsyncSession = Depends(get_db)):
+    return await svc.recibir_propuestas(db, body.lote, body.origen,
+                                        [p.model_dump() for p in body.propuestas])
+
+
+@router.get("/propuestas", response_model=PropuestasPendientes)
+async def propuestas(db: AsyncSession = Depends(get_db), user: dict = _auth):
+    return await svc.listar_propuestas(db, user)
+
+
+@router.post("/propuestas/{propuesta_id}/aprobar", response_model=TareaOut, status_code=status.HTTP_201_CREATED)
+async def aprobar_propuesta(propuesta_id: int, body: PropuestaAprobar, db: AsyncSession = Depends(get_db),
+                            user: dict = _auth):
+    return await svc.aprobar_propuesta(db, user, propuesta_id, body.model_dump(exclude_unset=True),
+                                       svc.hoy_bogota())
+
+
+@router.post("/propuestas/{propuesta_id}/descartar", status_code=status.HTTP_204_NO_CONTENT)
+async def descartar_propuesta(propuesta_id: int, db: AsyncSession = Depends(get_db), user: dict = _auth):
+    await svc.descartar_propuesta(db, user, propuesta_id)
