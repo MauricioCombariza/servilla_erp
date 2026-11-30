@@ -276,3 +276,80 @@ async def test_validaciones(client, usuarios):
     r = await client.post("/api/seguimiento/proyectos", json={
         "nombre": f"{PREFIJO} x", "fecha_inicio": "2026-12-01", "fecha_fin": "2026-11-01"})
     assert r.status_code == 422
+
+
+# ── Propuestas (revisión de correos) ────────────────────────────────────────
+
+LLAVE = "llave-de-prueba-propuestas"
+
+
+@pytest.fixture
+async def limpiar_propuestas(monkeypatch):
+    from app.config import settings
+    from app.models.seguimiento import PropuestaTarea
+    monkeypatch.setattr(settings, "seguimiento_propuestas_llave", LLAVE)
+    yield
+    async with AsyncSessionLocal() as db:
+        await db.execute(delete(PropuestaTarea).where(PropuestaTarea.titulo.like(f"{PREFIJO}%")))
+        await db.commit()
+
+
+def _lote(*titulos, fecha=HOY, **kw):
+    return {"lote": "test", "propuestas": [
+        {"titulo": f"{PREFIJO} {t}", "fecha_programada": fecha.isoformat(), **kw} for t in titulos]}
+
+
+async def test_propuestas_llave(client, limpiar_propuestas):
+    r = await client.post("/api/seguimiento/propuestas/lote", json=_lote("a"))
+    assert r.status_code == 401  # sin llave
+    r = await client.post("/api/seguimiento/propuestas/lote", json=_lote("a"), headers={"X-Llave-Servicio": "otra"})
+    assert r.status_code == 401
+    from app.config import settings
+    settings.seguimiento_propuestas_llave = ""
+    r = await client.post("/api/seguimiento/propuestas/lote", json=_lote("a"), headers={"X-Llave-Servicio": ""})
+    assert r.status_code == 503  # apagada: ni siquiera una llave vacía entra
+
+
+async def test_propuestas_flujo(client, usuarios, limpiar_propuestas):
+    h = {"X-Llave-Servicio": LLAVE}
+    r = await client.post("/api/seguimiento/propuestas/lote", headers=h,
+                          json=_lote("reconfigurar FTP", "informe FGS", "informe FGS", prioridad="alta"))
+    assert r.status_code == 200, r.text
+    assert r.json() == {"recibidas": 3, "creadas": 2, "duplicadas": 1}
+    # reenviar el mismo lote no duplica
+    r = await client.post("/api/seguimiento/propuestas/lote", headers=h, json=_lote("reconfigurar FTP"))
+    assert r.json()["creadas"] == 0
+
+    # solo administrador las ve y resuelve
+    _como(usuarios["test_seg_uno"])
+    assert (await client.get("/api/seguimiento/propuestas")).status_code == 403
+
+    _como(usuarios["test_seg_admin"])
+    pend = (await client.get("/api/seguimiento/propuestas")).json()
+    mias = [p for p in pend["pendientes"] if p["titulo"].startswith(PREFIJO)]
+    assert len(mias) == 2 and pend["ultima_recepcion"]
+    ftp = next(p for p in mias if "FTP" in p["titulo"])
+    fgs = next(p for p in mias if "FGS" in p["titulo"])
+
+    # fechas al revés → 400
+    r = await client.post(f"/api/seguimiento/propuestas/{ftp['id']}/aprobar",
+                          json={"fecha_programada": (HOY + timedelta(days=5)).isoformat(),
+                                "fecha_limite": HOY.isoformat()})
+    assert r.status_code == 400
+
+    # aprobar con fecha ajustada → crea la tarea con esa fecha, del admin
+    nueva = HOY + timedelta(days=3)
+    r = await client.post(f"/api/seguimiento/propuestas/{ftp['id']}/aprobar",
+                          json={"fecha_programada": nueva.isoformat(), "prioridad": "critica"})
+    assert r.status_code == 201, r.text
+    t = r.json()
+    assert t["fecha_programada"] == nueva.isoformat() and t["prioridad"] == "critica"
+    assert t["responsable_id"] == usuarios["test_seg_admin"]["id"]
+    assert (await client.post(f"/api/seguimiento/propuestas/{ftp['id']}/aprobar", json={})).status_code == 409
+
+    assert (await client.post(f"/api/seguimiento/propuestas/{fgs['id']}/descartar")).status_code == 204
+    pend = (await client.get("/api/seguimiento/propuestas")).json()
+    assert not [p for p in pend["pendientes"] if p["titulo"].startswith(PREFIJO)]
+    # lo descartado tampoco vuelve si se reenvía
+    r = await client.post("/api/seguimiento/propuestas/lote", headers=h, json=_lote("informe FGS"))
+    assert r.json()["creadas"] == 0

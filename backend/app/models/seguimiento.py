@@ -71,3 +71,22 @@ class TareaSeguimiento(Base):
     completada_en: Mapped[datetime | None] = mapped_column(_ts)
     created_at: Mapped[datetime] = mapped_column(_ts, server_default=_now)
     updated_at: Mapped[datetime] = mapped_column(_ts, server_default=_now, onupdate=_now)
+
+
+class PropuestaTarea(Base):
+    """Tarea sugerida desde fuera (p. ej. revisión de correos) que espera aprobación."""
+    __tablename__ = "seguimiento_propuestas"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    titulo: Mapped[str] = mapped_column(String(200), nullable=False)
+    descripcion: Mapped[str | None] = mapped_column(Text)
+    fecha_programada: Mapped[date] = mapped_column(Date, nullable=False)
+    fecha_limite: Mapped[date | None] = mapped_column(Date)
+    prioridad: Mapped[str] = mapped_column(String(10), default="media")
+    origen: Mapped[str] = mapped_column(String(60), default="correo")
+    lote: Mapped[str] = mapped_column(String(40), nullable=False)
+    estado: Mapped[str] = mapped_column(String(12), default="pendiente")
+    tarea_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("tareas_seguimiento.id", ondelete="SET NULL"))
+    resuelta_por: Mapped[int | None] = mapped_column(Integer, ForeignKey("usuarios.id", ondelete="SET NULL"))
+    resuelta_en: Mapped[datetime | None] = mapped_column(_ts)
+    created_at: Mapped[datetime] = mapped_column(_ts, server_default=_now)

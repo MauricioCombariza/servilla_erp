@@ -273,3 +273,61 @@ class ResumenSeguimiento(BaseModel):
     semana_completadas: int
     demoradas: int
     proyectos: list[ResumenProyecto]
+
+
+# ── Propuestas (revisión de correos) ────────────────────────────────────────
+
+class PropuestaIn(BaseModel):
+    titulo: str = Field(min_length=1, max_length=200)
+    descripcion: str | None = None
+    fecha_programada: date
+    fecha_limite: date | None = None
+    prioridad: Prioridad = "media"
+
+    @model_validator(mode="after")
+    def _rango(self):
+        if self.fecha_limite and self.fecha_limite < self.fecha_programada:
+            raise ValueError("fecha_limite debe ser posterior o igual a fecha_programada")
+        return self
+
+
+class PropuestasLote(BaseModel):
+    lote: str = Field(min_length=1, max_length=40)
+    origen: str = Field(default="correo", min_length=1, max_length=60)
+    propuestas: list[PropuestaIn] = Field(min_length=1, max_length=100)
+
+
+class PropuestasLoteResultado(BaseModel):
+    recibidas: int
+    creadas: int
+    duplicadas: int
+
+
+class PropuestaOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    titulo: str
+    descripcion: str | None
+    fecha_programada: date
+    fecha_limite: date | None
+    prioridad: str
+    origen: str
+    lote: str
+    created_at: datetime
+
+
+class PropuestasPendientes(BaseModel):
+    ultima_recepcion: datetime | None
+    pendientes: list[PropuestaOut]
+
+
+class PropuestaAprobar(BaseModel):
+    """Lo que el administrador ajustó antes de aprobar (fechas, prioridad, texto, responsable)."""
+    titulo: str | None = Field(default=None, min_length=1, max_length=200)
+    descripcion: str | None = None
+    fecha_programada: date | None = None
+    fecha_limite: date | None = None
+    prioridad: Prioridad | None = None
+    responsable_id: int | None = None
+    proyecto_id: int | None = None

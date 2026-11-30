@@ -10,8 +10,9 @@ import { AnioTab } from "./AnioTab";
 import { DemoradasTab } from "./DemoradasTab";
 import { ProyectosTab } from "./ProyectosTab";
 import { RecurrentesTab } from "./RecurrentesTab";
+import { PropuestasTab } from "./PropuestasTab";
 
-type Tab = "hoy" | "semana" | "anio" | "demoradas" | "proyectos" | "recurrentes";
+type Tab = "hoy" | "semana" | "anio" | "demoradas" | "proyectos" | "recurrentes" | "correo";
 
 const TABS: { key: Tab; label: string }[] = [
   { key: "hoy", label: "Hoy y mañana" },
@@ -20,6 +21,7 @@ const TABS: { key: Tab; label: string }[] = [
   { key: "demoradas", label: "Demoradas" },
   { key: "proyectos", label: "Proyectos" },
   { key: "recurrentes", label: "Recurrentes" },
+  { key: "correo", label: "Desde correo" }, // solo administrador: sale de un buzón personal
 ];
 
 /** Seguimiento de tareas: hoy, mañana, semana a semana, el año completo, demoradas y
@@ -37,6 +39,13 @@ export function SeguimientoPage() {
     queryKey: [QK, "resumen"],
     queryFn: () => seguimientoApi.resumen().then((r) => r.data),
   });
+  const { data: propuestas } = useQuery({
+    queryKey: [QK, "propuestas"],
+    queryFn: () => seguimientoApi.propuestas().then((r) => r.data),
+    enabled: esAdmin,
+  });
+  const nPropuestas = propuestas?.pendientes.length ?? 0;
+  const tabs = TABS.filter((t) => t.key !== "correo" || esAdmin);
 
   const anio = semanaSel?.anio ?? res?.anio_iso;
   const semana = semanaSel?.semana ?? res?.semana_iso;
@@ -96,7 +105,7 @@ export function SeguimientoPage() {
       </div>
 
       <div className="mb-4 flex overflow-x-auto border-b border-gray-200">
-        {TABS.map((t) => (
+        {tabs.map((t) => (
           <button
             key={t.key}
             onClick={() => setTab(t.key)}
@@ -107,6 +116,9 @@ export function SeguimientoPage() {
             {t.label}
             {t.key === "demoradas" && res?.demoradas ? (
               <span className="ml-1.5 rounded-full bg-red-100 px-1.5 text-xs text-red-700">{res.demoradas}</span>
+            ) : null}
+            {t.key === "correo" && nPropuestas ? (
+              <span className="ml-1.5 rounded-full bg-blue-100 px-1.5 text-xs text-blue-700">{nPropuestas}</span>
             ) : null}
           </button>
         ))}
@@ -129,6 +141,7 @@ export function SeguimientoPage() {
       {tab === "demoradas" && <DemoradasTab filtro={filtro} />}
       {tab === "proyectos" && <ProyectosTab />}
       {tab === "recurrentes" && <RecurrentesTab />}
+      {tab === "correo" && esAdmin && <PropuestasTab />}
 
       {nueva && <TareaFormModal tarea={null} fechaInicial={res?.hoy} onClose={() => setNueva(false)} />}
     </div>
