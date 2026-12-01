@@ -183,3 +183,32 @@ def test_entrada_recortada(monkeypatch):
     monkeypatch.setattr(rc, "MAX_ENTRADA_LLM", 3000)
     correos = [_correo(CORP, f"<{i}@x>", f"asunto {i}") | {"cuerpo": "z" * 4000} for i in range(5)]
     assert len(rc._entrada(correos)) <= 3000
+
+
+def test_gemini_respaldo(monkeypatch):
+    monkeypatch.setattr(settings, "gemini_api_key", "k")
+    monkeypatch.setattr(settings, "gemini_modelo", "principal")
+    monkeypatch.setattr(settings, "gemini_modelos_respaldo", "retirado, respaldo,principal")
+    monkeypatch.setattr(rc.time, "sleep", lambda s: None)
+    llamadas = []
+
+    def post(modelo, cuerpo):
+        llamadas.append(modelo)
+        if modelo == "principal":
+            raise rc._GeminiHTTPError(503, "high demand")
+        if modelo == "retirado":
+            raise rc._GeminiHTTPError(404, "no longer available")
+        return {"candidates": [{"content": {"parts": [{"text": _analisis()}]}}]}
+    monkeypatch.setattr(rc, "_post_gemini", post)
+    a = rc.analizar([_correo(CORP, "<a@x>", "x")], [], HOY)
+    assert a.modelo == "respaldo"
+    # 3 intentos al saturado, 1 al retirado, sin repetir el principal al final
+    assert llamadas == ["principal"] * 3 + ["retirado", "respaldo"]
+
+    monkeypatch.setattr(rc, "_post_gemini", lambda m, c: (_ for _ in ()).throw(rc._GeminiHTTPError(503, "x")))
+    with pytest.raises(rc.RevisionCorreoError, match="no está disponible"):
+        rc.analizar([_correo(CORP, "<a@x>", "x")], [], HOY)
+
+    monkeypatch.setattr(rc, "_post_gemini", lambda m, c: (_ for _ in ()).throw(rc._GeminiHTTPError(400, "API key")))
+    with pytest.raises(rc.RevisionCorreoError, match="400"):
+        rc.analizar([_correo(CORP, "<a@x>", "x")], [], HOY)

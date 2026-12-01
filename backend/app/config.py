@@ -50,7 +50,9 @@ class Settings(BaseSettings):
     correo_personal_usuario: str = "mcombarizav@gmail.com"
     correo_personal_pass: str = ""
     gemini_api_key: str = ""
-    gemini_modelo: str = "gemini-2.5-flash"
+    gemini_modelo: str = "gemini-3.8-flash"
+    # Si el principal está saturado (503/429) o retirado (404), se prueban estos en orden
+    gemini_modelos_respaldo: str = "gemini-3.5-flash,gemini-3.5-flash-lite"
 
     allowed_origins: str = "http://localhost:5173"
     environment: str = "development"
