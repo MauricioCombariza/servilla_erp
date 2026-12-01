@@ -92,11 +92,33 @@ func (p Postgres) AsegurarTabla(ctx context.Context, tabla string, campos []dbf.
 	if _, err := p.Pool.Exec(ctx, fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (%s)", p.id(tabla), strings.Join(cols, ", "))); err != nil {
 		return fmt.Errorf("crear %s: %w", tabla, err)
 	}
+	// Columnas nuevas del DBF: se consultan las que hay y se agregan las que falten en un
+	// solo ALTER. Antes era un ALTER por campo: 83 viajes de ~0,4 s por el túnel en cada
+	// archivo (~35 s), y cada uno con bloqueo exclusivo de la tabla.
+	rows, err := p.Pool.Query(ctx, `SELECT column_name FROM information_schema.columns
+		WHERE table_schema = $1 AND table_name = $2`, p.Esquema, tabla)
+	if err != nil {
+		return fmt.Errorf("columnas de %s: %w", tabla, err)
+	}
+	hay, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("columnas de %s: %w", tabla, err)
+	}
+	existe := make(map[string]bool, len(hay))
+	for _, n := range hay {
+		existe[n] = true
+	}
+	var nuevas []string
 	for _, c := range campos {
-		q := fmt.Sprintf("ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s", p.id(tabla), pgx.Identifier{c.Nombre}.Sanitize(), tipoPG(c))
-		if _, err := p.Pool.Exec(ctx, q); err != nil {
-			return fmt.Errorf("columna %s.%s: %w", tabla, c.Nombre, err)
+		if !existe[c.Nombre] {
+			nuevas = append(nuevas, "ADD COLUMN IF NOT EXISTS "+pgx.Identifier{c.Nombre}.Sanitize()+" "+tipoPG(c))
 		}
+	}
+	if len(nuevas) == 0 {
+		return nil
+	}
+	if _, err := p.Pool.Exec(ctx, fmt.Sprintf("ALTER TABLE %s %s", p.id(tabla), strings.Join(nuevas, ", "))); err != nil {
+		return fmt.Errorf("columnas nuevas de %s: %w", tabla, err)
 	}
 	return nil
 }

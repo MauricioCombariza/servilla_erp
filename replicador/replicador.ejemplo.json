@@ -13,6 +13,7 @@
   },
   "archivos": [
     {"recurso": "guias", "ruta": "guia2601.his", "tabla": "guia2601", "desde": {"campo": "f_emi", "fecha": "2025-01-01"}},
+    {"recurso": "guias", "ruta": "guia2501.his", "tabla": "guia2501", "desde": {"campo": "f_emi", "fecha": "2025-01-01"}},
     {"recurso": "guias", "ruta": "guia2502.his", "tabla": "guia2502", "desde": {"campo": "f_emi", "fecha": "2025-01-01"}},
     {"recurso": "guias", "ruta": "guia2503.his", "tabla": "guia2503", "desde": {"campo": "f_emi", "fecha": "2025-01-01"}},
     {"recurso": "guias", "ruta": "guia2504.his", "tabla": "guia2504", "desde": {"campo": "f_emi", "fecha": "2025-01-01"}},
