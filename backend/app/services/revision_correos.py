@@ -18,6 +18,7 @@ import io
 import json
 import logging
 import re
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -250,6 +251,7 @@ class TareaPropuesta(BaseModel):
 
 class Analisis(BaseModel):
     fecha: str
+    modelo: str | None = None  # el modelo de Gemini que respondió (lo pone el código, no Gemini)
     cobertura: list[str] = Field(default_factory=list)
     resumen: list[str] = Field(default_factory=list)
     pendientes: list[Pendiente] = Field(default_factory=list)
@@ -336,7 +338,41 @@ def _entrada(correos: list[dict]) -> str:
     return texto
 
 
+class _GeminiHTTPError(Exception):
+    def __init__(self, codigo: int, mensaje: str):
+        super().__init__(f"{codigo}: {mensaje}")
+        self.codigo, self.mensaje = codigo, mensaje
+
+
+def _post_gemini(modelo: str, cuerpo: bytes) -> dict:
+    req = urllib.request.Request(GEMINI_URL.format(modelo=modelo), data=cuerpo, method="POST",
+                                 headers={"x-goog-api-key": settings.gemini_api_key,
+                                          "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=GEMINI_TIMEOUT_S) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        try:
+            detalle = json.loads(e.read()).get("error", {}).get("message", e.reason)
+        except Exception:  # noqa: BLE001
+            detalle = e.reason
+        raise _GeminiHTTPError(e.code, str(detalle)) from e
+
+
+def modelos_gemini() -> list[str]:
+    """El principal y luego los de respaldo, sin repetir."""
+    todos = [settings.gemini_modelo, *settings.gemini_modelos_respaldo.split(",")]
+    return list(dict.fromkeys(m.strip() for m in todos if m.strip()))
+
+
+# Google responde 503 "high demand" / 429 cuando el modelo está saturado: se reintenta con
+# espera y, si sigue, se pasa al siguiente modelo. 404 = modelo retirado: siguiente de una vez.
+REINTENTOS_GEMINI = (5, 20)  # segundos de espera antes de cada reintento del mismo modelo
+_SATURADO = {429, 500, 503, 504}
+
+
 def _llamar_gemini(instrucciones: str, entrada: str) -> str:
+    """Devuelve el texto (JSON) del análisis. Deja en `ultimo_modelo` el modelo que respondió."""
     if not settings.gemini_api_key:
         raise RevisionCorreoError("Falta GEMINI_API_KEY en el servidor")
     cuerpo = json.dumps({
@@ -345,32 +381,49 @@ def _llamar_gemini(instrucciones: str, entrada: str) -> str:
         "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json",
                              "responseSchema": ESQUEMA},
     }).encode()
-    req = urllib.request.Request(GEMINI_URL.format(modelo=settings.gemini_modelo), data=cuerpo, method="POST",
-                                 headers={"x-goog-api-key": settings.gemini_api_key,
-                                          "Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=GEMINI_TIMEOUT_S) as r:
-            resp = json.loads(r.read())
-    except urllib.error.HTTPError as e:
-        try:
-            detalle = json.loads(e.read()).get("error", {}).get("message", e.reason)
-        except Exception:  # noqa: BLE001
-            detalle = e.reason
-        raise RevisionCorreoError(f"Gemini respondió {e.code}: {detalle}") from e
-    except OSError as e:
-        raise RevisionCorreoError(f"No se pudo conectar con Gemini: {e}") from e
-    try:
-        return resp["candidates"][0]["content"]["parts"][0]["text"]
-    except (KeyError, IndexError, TypeError) as e:
-        motivo = (resp.get("promptFeedback") or {}).get("blockReason") or \
-            ((resp.get("candidates") or [{}])[0].get("finishReason"))
-        raise RevisionCorreoError(f"Gemini no devolvió el análisis ({motivo or 'respuesta vacía'})") from e
+    fallas = []
+    for modelo in modelos_gemini():
+        codigo = None
+        for espera in (0, *REINTENTOS_GEMINI):
+            time.sleep(espera)
+            try:
+                resp = _post_gemini(modelo, cuerpo)
+            except _GeminiHTTPError as e:
+                log.warning("Gemini %s respondió %s", modelo, e)
+                codigo = e.codigo
+                if e.codigo in _SATURADO:
+                    continue  # reintentar el mismo modelo
+                if e.codigo == 404:
+                    break  # modelo retirado: siguiente
+                raise RevisionCorreoError(f"Gemini respondió {e.codigo}: {e.mensaje}") from e
+            except OSError as e:
+                raise RevisionCorreoError(f"No se pudo conectar con Gemini: {e}") from e
+            try:
+                texto = resp["candidates"][0]["content"]["parts"][0]["text"]
+            except (KeyError, IndexError, TypeError) as e:
+                motivo = (resp.get("promptFeedback") or {}).get("blockReason") or \
+                    ((resp.get("candidates") or [{}])[0].get("finishReason"))
+                raise RevisionCorreoError(f"Gemini no devolvió el análisis ({motivo or 'respuesta vacía'})") from e
+            _ultimo.modelo = modelo
+            return texto
+        fallas.append(f"{modelo}: {codigo}")
+    raise RevisionCorreoError("Gemini no está disponible ahora (" + "; ".join(fallas)
+                              + "). Intenta de nuevo en unos minutos.")
+
+
+@dataclass
+class _Ultimo:
+    modelo: str | None = None
+
+
+_ultimo = _Ultimo()
 
 
 def analizar(correos: list[dict], detalle: list[dict], hoy: date) -> Analisis:
+    _ultimo.modelo = None
     texto = _llamar_gemini(_instrucciones(hoy, detalle), _entrada(correos))
     try:
-        return Analisis.model_validate_json(texto)
+        return Analisis.model_validate_json(texto).model_copy(update={"modelo": _ultimo.modelo})
     except ValidationError as e:
         raise RevisionCorreoError(f"El análisis de Gemini no tiene el formato esperado: {e.errors()[:3]}") from e
 
@@ -427,6 +480,8 @@ async def iniciar(db: AsyncSession, user: dict) -> RevisionCorreo:
 
 
 async def _guardar(rid: int, **valores) -> None:
+    if valores.get("paso"):
+        valores["paso"] = valores["paso"][:60]
     async with AsyncSessionLocal() as db:
         await db.execute(update(RevisionCorreo).where(RevisionCorreo.id == rid).values(**valores))
         await db.commit()

@@ -62,7 +62,8 @@ services:
       CORREO_CORP1_PASS:       ${CORREO_CORP1_PASS:-}
       CORREO_PERSONAL_PASS:    ${CORREO_PERSONAL_PASS:-}
       GEMINI_API_KEY:          ${GEMINI_API_KEY:-}
-      GEMINI_MODELO:           ${GEMINI_MODELO:-gemini-2.5-flash}
+      GEMINI_MODELO:           ${GEMINI_MODELO:-gemini-3.8-flash}
+      GEMINI_MODELOS_RESPALDO: ${GEMINI_MODELOS_RESPALDO:-gemini-3.5-flash,gemini-3.5-flash-lite}
     volumes:
       # Sesión de iMile (app/services/imile_sesion.py): sobrevive a reinicios del
       # contenedor, así no hay que volver a iniciar sesión (~30 s) cada vez
