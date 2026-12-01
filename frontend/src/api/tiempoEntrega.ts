@@ -14,6 +14,7 @@ export interface GuiaTiempoEntrega {
   alertas: AlertaTiempoEntrega[];
   // "bodega" = ≤ 2 días desde el escaneo en bodega: cumple sin consultar el tracking
   fuente_inicio: "tracking" | "bodega" | null;
+  zona: string | null; // del despacho sectorizado o, si no está, de la tula
 }
 
 export type AlertaTiempoEntrega = "sin_tracking" | "negativo" | "mas_7_dias" | "ajuste_al_piso";
@@ -53,7 +54,42 @@ export interface TiempoEntregaResponse {
   descuento_horas: number;
   descuento_reprogramacion_horas: number;
   resumen: ResumenTiempoEntrega;
+  por_zona: ResumenZona[];
   guias: GuiaTiempoEntrega[];
+}
+
+export interface ResumenZona {
+  zona: string; // "Sin zona" = la guía no está en despacho ni en tula
+  total: number;
+  medidas: number;
+  cumplen: number;
+  porcentaje_cumple: number | null;
+  promedio_horas_reales: number | null;
+  promedio_horas_ajustadas: number | null;
+  p90_horas_ajustadas: number | null;
+  con_devoluciones: number;
+  sin_tracking: number;
+}
+
+export interface TrackingPendientes {
+  pendientes: number; // > 2 días desde la bodega, sin tracking y con intentos disponibles
+  activo: boolean;
+}
+
+export interface TrackingCorrida {
+  en_curso: boolean;
+  desde: string | null;
+  hasta: string | null;
+  iniciada: string | null;
+  terminada: string | null;
+  total: number;
+  procesadas: number;
+  guardadas: number;
+  sin_tracking: number;
+  errores: number;
+  sin_consultar: number;
+  detenida: string | null;
+  primer_error: string | null;
 }
 
 export const tiempoEntregaApi = {
@@ -62,4 +98,10 @@ export const tiempoEntregaApi = {
 
   descargarExcel: (desde: string, hasta: string) =>
     api.get("/tiempo-entrega/excel", { params: { desde, hasta }, responseType: "blob" }),
+
+  trackingPendientes: (desde: string, hasta: string) =>
+    api.get<TrackingPendientes>("/tiempo-entrega/tracking/pendientes", { params: { desde, hasta } }),
+  consultarTracking: (desde: string, hasta: string) =>
+    api.post<TrackingCorrida>("/tiempo-entrega/tracking", null, { params: { desde, hasta } }),
+  trackingEstado: () => api.get<TrackingCorrida>("/tiempo-entrega/tracking/estado"),
 };

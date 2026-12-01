@@ -1,7 +1,11 @@
-import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { AlertCircle, Download } from "lucide-react";
-import { ETIQUETA_ALERTA, tiempoEntregaApi, type GuiaTiempoEntrega } from "@/api/tiempoEntrega";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertCircle, Download, Loader2, RefreshCw } from "lucide-react";
+import {
+  ETIQUETA_ALERTA, tiempoEntregaApi, type GuiaTiempoEntrega, type ResumenZona, type TrackingCorrida,
+} from "@/api/tiempoEntrega";
+
+const SIN_ZONA = "Sin zona";
 
 type FiltroCumple = "todas" | "cumple" | "no_cumple" | "sin_tracking" | "con_alerta";
 
@@ -58,11 +62,149 @@ function EtiquetaCumple({ g }: { g: GuiaTiempoEntrega }) {
     : <span className="rounded px-1.5 text-xs bg-red-100 text-red-800">No</span>;
 }
 
+function errorDe(e: unknown, def: string): string {
+  const d = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
+  return typeof d === "string" ? d : def;
+}
+
+/** Botón "Consultar tracking pendiente": corre en iMile (solo lectura) las guías del rango
+ *  que aún no tienen tracking, con las reglas de la corrida automática, y refresca el informe. */
+function PanelTracking({ desde, hasta, habilitado }: { desde: string; hasta: string; habilitado: boolean }) {
+  const qc = useQueryClient();
+  const [error, setError] = useState("");
+  const pendientes = useQuery({
+    queryKey: ["tiempo-entrega", "tracking-pendientes", desde, hasta],
+    queryFn: () => tiempoEntregaApi.trackingPendientes(desde, hasta).then((r) => r.data),
+    enabled: habilitado,
+  });
+  const estado = useQuery({
+    queryKey: ["tiempo-entrega", "tracking-estado"],
+    queryFn: () => tiempoEntregaApi.trackingEstado().then((r) => r.data),
+    refetchInterval: (q) => (q.state.data?.en_curso ? 4000 : false),
+  });
+  const c = estado.data;
+
+  // Al terminar una corrida se recalcula el informe (y lo pendiente)
+  const previo = useRef<boolean | undefined>(undefined);
+  useEffect(() => {
+    if (previo.current && c && !c.en_curso) qc.invalidateQueries({ queryKey: ["tiempo-entrega"] });
+    previo.current = c?.en_curso;
+  }, [c, qc]);
+
+  const correr = useMutation({
+    mutationFn: () => tiempoEntregaApi.consultarTracking(desde, hasta).then((r) => r.data),
+    onSuccess: (d) => {
+      setError("");
+      qc.setQueryData<TrackingCorrida>(["tiempo-entrega", "tracking-estado"], d);
+    },
+    onError: (e) => setError(errorDe(e, "No se pudo iniciar la consulta de tracking")),
+  });
+
+  const enCurso = !!c?.en_curso || correr.isPending;
+  const n = pendientes.data?.pendientes ?? 0;
+  const pct = c && c.total ? Math.round((100 * c.procesadas) / c.total) : 0;
+
+  return (
+    <div className="space-y-2 rounded-lg border bg-white px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="text-sm text-gray-600">
+          {enCurso ? (
+            <span className="flex items-center gap-2">
+              <Loader2 size={16} className="animate-spin text-primary" />
+              Consultando tracking en iMile{c?.desde ? ` (${c.desde} a ${c.hasta})` : ""}: {c?.procesadas ?? 0} de{" "}
+              {c?.total ?? n} · {c?.guardadas ?? 0} guardadas · ~2,5 s por guía
+            </span>
+          ) : pendientes.data ? (
+            n > 0
+              ? <span><b>{n.toLocaleString("es-CO")}</b> guías del rango sin tracking (de más de 2 días desde la bodega).</span>
+              : <span>Todas las guías del rango que lo necesitan ya tienen tracking.</span>
+          ) : (
+            "Calculando guías sin tracking…"
+          )}
+        </div>
+        <button
+          onClick={() => correr.mutate()}
+          disabled={!habilitado || enCurso || n === 0 || pendientes.data?.activo === false}
+          title={pendientes.data?.activo === false ? "La consulta de tracking está apagada (IMILE_TRACKING_ACTIVO)" : ""}
+          className="flex items-center gap-1.5 rounded bg-primary px-3 py-1.5 text-sm text-white disabled:opacity-50"
+        >
+          <RefreshCw size={16} className={enCurso ? "animate-spin" : ""} /> Consultar tracking pendiente
+        </button>
+      </div>
+      {enCurso && c && c.total > 0 && (
+        <div className="h-1.5 w-full overflow-hidden rounded bg-gray-100">
+          <div className="h-full bg-primary transition-all" style={{ width: `${pct}%` }} />
+        </div>
+      )}
+      {!enCurso && c?.terminada && (
+        <p className={`text-xs ${c.detenida ? "text-amber-700" : "text-gray-500"}`}>
+          Última consulta ({formatoFechaHora(c.terminada)}): {c.guardadas} guardadas
+          {c.sin_tracking ? ` · ${c.sin_tracking} que iMile no encontró` : ""}
+          {c.errores ? ` · ${c.errores} con error` : ""}
+          {c.detenida ? ` · se detuvo: ${c.detenida} (${c.sin_consultar} quedan para la próxima)` : ""}
+        </p>
+      )}
+      {error && (
+        <div className="flex items-center gap-2 text-sm text-red-700"><AlertCircle size={16} /> {error}</div>
+      )}
+    </div>
+  );
+}
+
+function TablaZonas({ zonas, ans, zonaSel, onZona }: {
+  zonas: ResumenZona[]; ans: number; zonaSel: string; onZona: (z: string) => void;
+}) {
+  if (!zonas.length) return null;
+  return (
+    <div className="rounded-lg border bg-white overflow-hidden">
+      <div className="px-4 py-2 border-b bg-gray-50">
+        <h2 className="text-sm font-semibold">Por zona de distribución</h2>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="text-xs text-gray-500">
+            <tr>
+              <th className="text-left px-3 py-2 font-medium">Zona</th>
+              <th className="text-right px-3 py-2 font-medium">Guías</th>
+              <th className="text-right px-3 py-2 font-medium">Cumplen ({ans} h)</th>
+              <th className="text-right px-3 py-2 font-medium">Real prom. (h)</th>
+              <th className="text-right px-3 py-2 font-medium">Ajustado prom. (h)</th>
+              <th className="text-right px-3 py-2 font-medium">P90 ajustado (h)</th>
+              <th className="text-right px-3 py-2 font-medium">Con devoluciones</th>
+              <th className="text-right px-3 py-2 font-medium">Sin tracking</th>
+            </tr>
+          </thead>
+          <tbody>
+            {zonas.map((z) => (
+              <tr key={z.zona} onClick={() => onZona(zonaSel === z.zona ? "" : z.zona)}
+                  className={`border-t cursor-pointer hover:bg-gray-50 ${zonaSel === z.zona ? "bg-blue-50" : ""}`}
+                  title="Filtrar las guías de esta zona">
+                <td className={`px-3 py-1.5 ${z.zona === SIN_ZONA ? "text-gray-400" : "font-medium"}`}>{z.zona}</td>
+                <td className="px-3 py-1.5 text-right">{z.total.toLocaleString("es-CO")}</td>
+                <td className={`px-3 py-1.5 text-right ${
+                  z.porcentaje_cumple !== null && z.porcentaje_cumple < 95 ? "text-red-700" : "text-green-700"}`}>
+                  {porcentaje(z.porcentaje_cumple)} <span className="text-xs text-gray-400">({z.cumplen}/{z.medidas})</span>
+                </td>
+                <td className="px-3 py-1.5 text-right">{horas(z.promedio_horas_reales)}</td>
+                <td className="px-3 py-1.5 text-right">{horas(z.promedio_horas_ajustadas)}</td>
+                <td className="px-3 py-1.5 text-right">{horas(z.p90_horas_ajustadas)}</td>
+                <td className="px-3 py-1.5 text-right">{z.con_devoluciones}</td>
+                <td className="px-3 py-1.5 text-right">{z.sin_tracking || "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 export function TiempoEntregaPage() {
   const [desde, setDesde] = useState(haceDias(7));
   const [hasta, setHasta] = useState(hoyBogota());
   const [filtro, setFiltro] = useState<FiltroCumple>("todas");
   const [busqueda, setBusqueda] = useState("");
+  const [zona, setZona] = useState("");
   const [descargando, setDescargando] = useState(false);
   const [error, setError] = useState("");
 
@@ -82,9 +224,10 @@ export function TiempoEntregaPage() {
         (filtro === "no_cumple" && g.cumple === false) ||
         (filtro === "sin_tracking" && g.cumple === null) ||
         (filtro === "con_alerta" && alertasRevisar(g).length > 0)) &&
+      (!zona || (g.zona ?? SIN_ZONA) === zona) &&
       (!q || g.serial.toUpperCase().includes(q) || (g.mensajero ?? "").toUpperCase().includes(q)),
     );
-  }, [data, filtro, busqueda]);
+  }, [data, filtro, busqueda, zona]);
 
   async function descargar() {
     setDescargando(true);
@@ -142,6 +285,7 @@ export function TiempoEntregaPage() {
           <AlertCircle size={16} /> {error}
         </div>
       )}
+      <PanelTracking desde={desde} hasta={hasta} habilitado={rangoValido} />
       {isLoading && <p className="text-sm text-gray-500">Cargando…</p>}
       {isError && (
         <div className="flex items-center gap-2 rounded bg-red-50 px-3 py-2 text-sm text-red-700">
@@ -181,6 +325,8 @@ export function TiempoEntregaPage() {
             </div>
           )}
 
+          <TablaZonas zonas={data.por_zona ?? []} ans={data.ans_horas} zonaSel={zona} onZona={setZona} />
+
           <div className="rounded-lg border bg-white overflow-hidden">
             <div className="flex flex-wrap items-center gap-2 px-4 py-2 border-b bg-gray-50">
               <h2 className="text-sm font-semibold mr-2">Guías ({filtradas.length})</h2>
@@ -192,6 +338,10 @@ export function TiempoEntregaPage() {
                 <option value="sin_tracking">Sin tracking</option>
                 <option value="con_alerta">Con alertas</option>
               </select>
+              <select value={zona} onChange={(e) => setZona(e.target.value)} className="border rounded px-2 py-1 text-sm">
+                <option value="">Todas las zonas</option>
+                {(data.por_zona ?? []).map((z) => <option key={z.zona} value={z.zona}>{z.zona}</option>)}
+              </select>
               <input value={busqueda} onChange={(e) => setBusqueda(e.target.value)}
                      placeholder="Buscar guía o mensajero"
                      className="ml-auto border rounded px-2 py-1 text-sm w-56" />
@@ -201,6 +351,7 @@ export function TiempoEntregaPage() {
                 <thead className="text-xs text-gray-500">
                   <tr>
                     <th className="text-left px-3 py-2 font-medium">Guía</th>
+                    <th className="text-left px-3 py-2 font-medium">Zona</th>
                     <th className="text-left px-3 py-2 font-medium">Mensajero</th>
                     <th className="text-right px-3 py-2 font-medium">Devoluciones</th>
                     <th className="text-left px-3 py-2 font-medium">Fecha inicial</th>
@@ -215,6 +366,7 @@ export function TiempoEntregaPage() {
                   {filtradas.map((g) => (
                     <tr key={g.serial} className="border-t">
                       <td className="px-3 py-1.5 font-mono">{g.serial}</td>
+                      <td className="px-3 py-1.5 whitespace-nowrap">{g.zona ?? <span className="text-gray-400">—</span>}</td>
                       <td className="px-3 py-1.5">
                         {g.mensajero ?? "—"} {g.cod_men && <span className="text-xs text-gray-400">{g.cod_men}</span>}
                       </td>
@@ -245,7 +397,7 @@ export function TiempoEntregaPage() {
                     </tr>
                   ))}
                   {filtradas.length === 0 && (
-                    <tr><td colSpan={9} className="px-3 py-6 text-center text-gray-400">
+                    <tr><td colSpan={10} className="px-3 py-6 text-center text-gray-400">
                       No hay guías entregadas en este rango.
                     </td></tr>
                   )}

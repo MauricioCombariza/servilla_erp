@@ -31,7 +31,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
@@ -313,15 +313,24 @@ imile_tracking = ImileTracking()
 
 # ── Completar el tracking de las guías entregadas ────────────────────────────
 
-_PENDIENTES = text(f"""
-    SELECT sg.serial FROM seriales_gestion sg
+_FILTRO_PENDIENTES = f"""
+    FROM seriales_gestion sg
     WHERE sg.fecha_entrega IS NOT NULL AND sg.novedades_imile IS NULL
       AND sg.tracking_intentos < :max_intentos
       -- Solo las de más de 2 días desde la bodega: las demás cumplen sin el tracking
       AND sg.fecha_entrega - {SQL_INICIO_BODEGA} > make_interval(hours => :ans_horas)
+      -- Rango opcional de fecha de entrega (el del informe de tiempo de entrega)
+      AND (CAST(:desde AS date) IS NULL
+           OR sg.fecha_entrega >= (CAST(:desde AS date)::timestamp AT TIME ZONE 'America/Bogota'))
+      AND (CAST(:hasta AS date) IS NULL
+           OR sg.fecha_entrega < ((CAST(:hasta AS date) + 1)::timestamp AT TIME ZONE 'America/Bogota'))
+"""
+_PENDIENTES = text(f"""
+    SELECT sg.serial {_FILTRO_PENDIENTES}
     ORDER BY sg.tracking_intentos, sg.fecha_entrega DESC
     LIMIT :limite
 """)
+_CONTAR_PENDIENTES = text(f"SELECT count(*) {_FILTRO_PENDIENTES}")
 
 _GUARDAR = text("""
     UPDATE seriales_gestion
@@ -339,6 +348,14 @@ _en_curso = asyncio.Lock()
 
 @dataclass
 class ResumenTracking:
+    # Avance: por consultar en esta corrida y cuántas van (para la barra del botón)
+    total: int = 0
+    procesadas: int = 0
+    en_curso: bool = False
+    desde: date | None = None
+    hasta: date | None = None
+    iniciada: datetime | None = None
+    terminada: datetime | None = None
     consultadas: int = 0
     guardadas: int = 0
     sin_tracking: int = 0
@@ -349,30 +366,60 @@ class ResumenTracking:
     primer_error: str | None = None
 
 
+def _params(desde: date | None, hasta: date | None) -> dict:
+    return {"max_intentos": MAX_INTENTOS, "ans_horas": ANS_HORAS, "desde": desde, "hasta": hasta}
+
+
+async def contar_pendientes(db, desde: date | None = None, hasta: date | None = None) -> int:
+    """Guías que consultaría completar_tracking_pendiente en ese rango (sin tope)."""
+    return int(await db.scalar(_CONTAR_PENDIENTES, _params(desde, hasta)))
+
+
+# Última corrida (la del botón o la automática tras una carga): la página la consulta para
+# mostrar el avance
+ultima_corrida = ResumenTracking()
+
+
+def corrida_en_curso() -> bool:
+    return _en_curso.locked()
+
+
 async def completar_tracking_pendiente(
-    consulta: ImileTracking = imile_tracking, limite: int = _MAX_POR_CORRIDA
+    consulta: ImileTracking = imile_tracking, limite: int = _MAX_POR_CORRIDA,
+    desde: date | None = None, hasta: date | None = None,
 ) -> ResumenTracking:
     """Consulta el tracking de las guías entregadas que aún no lo tienen y lo guarda.
     Solo las de más de 2 días desde el escaneo en bodega (las demás cumplen sin él).
+    Con desde/hasta, solo las entregadas en ese rango (botón del informe de tiempo de entrega).
     Si ya hay una corrida en curso (dos cargas seguidas), no arranca otra."""
-    resumen = ResumenTracking()
+    global ultima_corrida
+    resumen = ResumenTracking(desde=desde, hasta=hasta)
     if _en_curso.locked():
         return resumen
     async with _en_curso, AsyncSessionLocal() as db:
-        # Solo guías entregadas (tracking final) y sin tracking guardado: una vez guardado,
-        # nunca se vuelve a consultar
-        guias = list((await db.execute(
-            _PENDIENTES, {"limite": limite, "max_intentos": MAX_INTENTOS,
-                          "ans_horas": ANS_HORAS})).scalars())
-        if not guias:
-            return resumen
-        resumen.consultadas = len(guias)
+        ultima_corrida = resumen
+        resumen.en_curso, resumen.iniciada = True, datetime.now(_ZONA)
+        try:
+            await _correr(db, consulta, limite, resumen)
+        finally:
+            resumen.en_curso, resumen.terminada = False, datetime.now(_ZONA)
+    return resumen
+
+
+async def _correr(db, consulta: ImileTracking, limite: int, resumen: ResumenTracking) -> None:
+    # Solo guías entregadas (tracking final) y sin tracking guardado: una vez guardado,
+    # nunca se vuelve a consultar
+    guias = list((await db.execute(
+        _PENDIENTES, {"limite": limite, **_params(resumen.desde, resumen.hasta)})).scalars())
+    if guias:
+        resumen.total = resumen.consultadas = len(guias)
         logger.info("Tracking iMile: %d guías entregadas por consultar", len(guias))
         for i in range(0, len(guias), _TANDA_GUARDAR):
             tanda = guias[i:i + _TANDA_GUARDAR]
             resultados = await consulta.consultar(tanda)
             await _guardar(db, resultados, resumen)
             await db.commit()  # lo consultado queda guardado aunque la corrida se corte después
+            resumen.procesadas = i + len(resultados)
             logger.info("Tracking iMile: %d/%d consultadas, %d guardadas",
                         min(i + len(tanda), len(guias)), len(guias), resumen.guardadas)
             if consulta.detenida:
@@ -380,7 +427,6 @@ async def completar_tracking_pendiente(
                 resumen.sin_consultar = len(guias) - i - len(resultados)
                 break
     logger.info("Tracking iMile: %s", resumen)
-    return resumen
 
 
 async def _guardar(db, resultados: dict[str, Tracking | Exception], resumen: ResumenTracking) -> None:

@@ -17,6 +17,8 @@
   (fuente "bodega"). Si ya tiene tracking, se usa el tracking (es más exacto).
 - Una guía de más de 2 días sin tracking todavía sale en el listado, pero no cuenta para el %
   ni los promedios.
+- Zona: la del despacho sectorizado (`paquetes_despacho.zona`) o, si el serial no está ahí, la
+  de su primer escaneo en tula (`tula_seriales.zona`). `por_zona` resume el indicador por zona.
 - Calidad de datos (DMAIC 2.5): cada guía lleva alertas. `negativo` (la llegada a la
   estación es posterior a la entrega) es un dato imposible y sale del % y de los promedios;
   `mas_7_dias` (tiempo ajustado > 7 días) y `ajuste_al_piso` (los descuentos superan el
@@ -52,6 +54,7 @@ ALERTAS = {
 ALERTAS_QUE_EXCLUYEN = {ALERTA_SIN_TRACKING, ALERTA_NEGATIVO}
 
 FUENTE_TRACKING = "tracking"
+SIN_ZONA = "Sin zona"
 FUENTE_BODEGA = "bodega"
 
 # Inicio aproximado sin consultar el tracking: primer escaneo de la guía en una tula o, si
@@ -65,6 +68,9 @@ _SQL = text(f"""
     SELECT sg.serial, sg.cod_men, p.nombre_completo AS mensajero,
            sg.fecha_llegada_ds, sg.fecha_entrega,
            {SQL_INICIO_BODEGA} AS inicio_bodega,
+           COALESCE(NULLIF(trim(pd.zona), ''),
+                    (SELECT NULLIF(trim(ts.zona), '') FROM tula_seriales ts
+                     WHERE ts.serial = sg.serial ORDER BY ts.fecha_escaneo LIMIT 1)) AS zona,
            CASE WHEN sg.novedades_imile IS NULL THEN NULL
                 ELSE jsonb_array_length(sg.novedades_imile) END AS devoluciones,
            CASE WHEN sg.novedades_imile IS NULL THEN NULL
@@ -72,6 +78,7 @@ _SQL = text(f"""
                       WHERE n->>'motivo' ILIKE 'Need after%') END AS reprogramaciones
     FROM seriales_gestion sg
     LEFT JOIN personal p ON p.id = sg.mensajero_id
+    LEFT JOIN paquetes_despacho pd ON pd.serial = sg.serial
     -- Rango sobre la columna sin transformar para usar idx_sg_fecha_entrega
     WHERE sg.fecha_entrega >= (CAST(:desde AS date)::timestamp AT TIME ZONE 'America/Bogota')
       AND sg.fecha_entrega < ((CAST(:hasta AS date) + 1)::timestamp AT TIME ZONE 'America/Bogota')
@@ -95,6 +102,7 @@ class GuiaTiempoEntrega:
     # De dónde sale la fecha inicial: "tracking" (llegada a la estación) o "bodega"
     # (≤ 2 días, no se consultó el tracking). None si falta el tracking.
     fuente_inicio: str | None = None
+    zona: str | None = None
 
     @property
     def medida(self) -> bool:
@@ -122,6 +130,20 @@ class Resumen:
     sin_revisar_tracking: int  # ≤ 2 días desde la bodega: cumplen sin consultar el tracking
     porcentaje_cumple_sin_descuento: float | None
     alertas: dict[str, int]  # guías por alerta (una guía puede tener varias)
+
+
+@dataclass(frozen=True)
+class ResumenZona:
+    zona: str
+    total: int
+    medidas: int
+    cumplen: int
+    porcentaje_cumple: float | None
+    promedio_horas_reales: float | None
+    promedio_horas_ajustadas: float | None
+    p90_horas_ajustadas: float | None
+    con_devoluciones: int
+    sin_tracking: int
 
 
 def _descuento(devoluciones: int, reprogramaciones: int) -> int:
@@ -176,6 +198,7 @@ async def listar(db: AsyncSession, desde: date, hasta: date) -> list[GuiaTiempoE
             cumple=cumple,
             alertas=detectar_alertas(reales, ajustadas, devoluciones, reprog),
             fuente_inicio=fuente,
+            zona=r.zona,
         ))
     return guias
 
@@ -237,14 +260,36 @@ def resumir(guias: list[GuiaTiempoEntrega]) -> Resumen:
     )
 
 
+def resumir_por_zona(guias: list[GuiaTiempoEntrega]) -> list[ResumenZona]:
+    """Indicador por zona, de la peor a la mejor (% que cumple); "Sin zona" al final."""
+    grupos: dict[str, list[GuiaTiempoEntrega]] = {}
+    for g in guias:
+        grupos.setdefault(g.zona or SIN_ZONA, []).append(g)
+    filas = []
+    for zona, gs in grupos.items():
+        r = resumir(gs)
+        filas.append(ResumenZona(
+            zona=zona, total=r.total, medidas=r.medidas, cumplen=r.cumplen,
+            porcentaje_cumple=r.porcentaje_cumple,
+            promedio_horas_reales=r.promedio_horas_reales,
+            promedio_horas_ajustadas=r.promedio_horas_ajustadas,
+            p90_horas_ajustadas=r.p90_horas_ajustadas,
+            con_devoluciones=r.con_devoluciones, sin_tracking=r.sin_tracking,
+        ))
+    sin_dato = 101.0  # zonas sin medidas van después de las medidas
+    return sorted(filas, key=lambda z: (z.zona == SIN_ZONA,
+                                        z.porcentaje_cumple if z.porcentaje_cumple is not None else sin_dato,
+                                        z.zona))
+
+
 def _fecha(v: datetime | None) -> str | None:
     return v.astimezone(TZ).strftime("%Y-%m-%d %H:%M") if v else None
 
 
-_COLUMNAS = ["Guía", "Código", "Mensajero", "Devoluciones", "Reprogramaciones",
+_COLUMNAS = ["Guía", "Zona", "Código", "Mensajero", "Devoluciones", "Reprogramaciones",
              "Fecha inicial (llegada DS)", "Fecha de entrega", "Tiempo real (h)",
              "Tiempo ajustado (h)", "Cumple ANS 48 h", "Inicio medido desde", "Alertas"]
-_WIDTHS = [20, 8, 30, 13, 17, 22, 18, 15, 18, 16, 20, 34]
+_WIDTHS = [20, 18, 8, 30, 13, 17, 22, 18, 15, 18, 16, 20, 34]
 _FUENTES = {FUENTE_TRACKING: "Tracking (llegada DS)", FUENTE_BODEGA: "Escaneo bodega"}
 
 
@@ -254,6 +299,7 @@ def construir_excel(guias: list[GuiaTiempoEntrega], desde: date, hasta: date) ->
 
     filas = [{
         "Guía": g.serial,
+        "Zona": g.zona or SIN_ZONA,
         "Código": g.cod_men,
         "Mensajero": g.mensajero,
         "Devoluciones": g.devoluciones,
@@ -290,10 +336,26 @@ def construir_excel(guias: list[GuiaTiempoEntrega], desde: date, hasta: date) ->
     titulo = (f"Tiempo de entrega iMile — entregas del {desde.isoformat()} al {hasta.isoformat()} "
               f"(ANS {ANS_HORAS} h, −{DESCUENTO_HORAS} h por devolución, "
               f"−{DESCUENTO_REPROGRAMACION_HORAS // 24} días por reprogramación)")
+    por_zona = [{
+        "Zona": z.zona,
+        "Guías": z.total,
+        "Medidas": z.medidas,
+        "Cumplen": z.cumplen,
+        "% que cumple": z.porcentaje_cumple,
+        "Promedio real (h)": z.promedio_horas_reales,
+        "Promedio ajustado (h)": z.promedio_horas_ajustadas,
+        "P90 ajustado (h)": z.p90_horas_ajustadas,
+        "Con devoluciones": z.con_devoluciones,
+        "Sin tracking": z.sin_tracking,
+    } for z in resumir_por_zona(guias)]
+    columnas_zona = list(por_zona[0]) if por_zona else ["Zona"]
     return construir_excel_multi(
         [
             ("Detalle", titulo, _COLUMNAS, filas, _WIDTHS),
             ("Resumen", titulo, ["Indicador", "Valor"], resumen, [42, 12]),
+            ("Por zona", titulo, columnas_zona, por_zona, [20, 9, 10, 10, 13, 17, 21, 16, 16, 13]),
         ],
-        formatos={"Tiempo real (h)": "0.00", "Tiempo ajustado (h)": "0.00"},
+        formatos={"Tiempo real (h)": "0.00", "Tiempo ajustado (h)": "0.00",
+                  "Promedio real (h)": "0.00", "Promedio ajustado (h)": "0.00",
+                  "P90 ajustado (h)": "0.00"},
     )
