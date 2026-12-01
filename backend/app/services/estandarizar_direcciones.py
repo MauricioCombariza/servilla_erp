@@ -24,6 +24,9 @@ Cambios respecto a dirnum (aprobados por el usuario):
   - 2026-12-01: Avenida Suba (AV/AVENIDA/AVDA/AK SUBA, con o sin "CARRERA"/"CRA" en medio) → CR 60;
     "Avenida Carrera La Esperanza" (con CARRERA/CRA en medio, o AK) también → CR 60.
     "Suba" suelto (barrio/localidad) no se toca.
+  - 2026-12-01: errores de digitación de despachos sin zona: "Calke" (calle), "Carrer" (carrera),
+    "ave" (av), "AvKr 20"/"Av Cra 20" (CR), "AvCl 80" (CL), "no64" pegado, "# de casa 20-34",
+    letra repetida suelta ("75A aA# 24-29"). "Avenida 80" es la CL 80, no la CR 80.
 """
 
 import re
@@ -74,6 +77,17 @@ def preprocesar_direccion(direccion):
         direccion = direccion.replace(t, s)
     # "Callé" (tilde por error) sí es calle; solo esa palabra, por lo de "esté" arriba
     direccion = re.sub(r'\bcall[eé](?![^\W\d_])', 'calle ', direccion, flags=re.IGNORECASE)
+    # Errores de digitación vistos en despachos sin zona (2026-12-01)
+    direccion = re.sub(r'\bcalke\b', 'calle', direccion, flags=re.IGNORECASE)
+    direccion = re.sub(r'\bcarrer\b', 'carrera', direccion, flags=re.IGNORECASE)
+    direccion = re.sub(r'\bave\b', 'av', direccion, flags=re.IGNORECASE)
+    # "AvKr 20" / "Av Cra 20" / "AvCl 80": avenida carrera / avenida calle con número
+    direccion = re.sub(r'\bAV\s*(?:KRA|KR|CRA|CR|K)\s*(?=\d)', 'CR ', direccion, flags=re.IGNORECASE)
+    direccion = re.sub(r'\bAV\s*(?:CALLE|CLL|CL)\s*(?=\d)', 'CL ', direccion, flags=re.IGNORECASE)
+    # "no64" pegado (No = #): "cra 28 no64 51" → "cra 28 64 51"
+    direccion = re.sub(r'\bno(?=\d)', ' ', direccion, flags=re.IGNORECASE)
+    # "# de casa 20-34": "de casa" va antes de la placa y "casa" borraría el resto
+    direccion = re.sub(r'#\s*de\s+casa\b', '#', direccion, flags=re.IGNORECASE)
 
     # Guiones tipográficos (Word, iPhone, copiar/pegar) → guion normal: "28#71‐73" → "28#71-73"
     direccion = re.sub(r'[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]', '-', direccion)
@@ -106,6 +120,8 @@ def preprocesar_direccion(direccion):
         direccion = re.sub(patron, reemplazo, direccion, flags=re.IGNORECASE)
     direccion = _AUTOPISTA_NORTE.sub(_carrera_autopista_norte, direccion)
 
+    # Avenida 80 es la Calle 80 (Autopista Medellín), no una carrera (2026-12-01)
+    direccion = re.sub(r'\b(?:AV|AVENIDA)\s+80(?!\d)', 'CL 80', direccion, flags=re.IGNORECASE)
     # AV + número (sin nombre) → CR (Avenida/Carrera): "AV 9" → "CR 9"
     direccion = re.sub(r'\b(?:AV|AVENIDA)\s+(\d)', r'CR \1', direccion, flags=re.IGNORECASE)
 
@@ -350,6 +366,8 @@ def pegar_letras_a_numeros(direccion):
     direccion = re.sub(r'(\d+)\s+([A-Za-z])(?=\s|$)', r'\1\2', direccion)
     # Re-pegar bis despues de letra: "63D bis" → "63Dbis" (para "63 D bis" → "63D" → "63Dbis")
     direccion = re.sub(r'(\d+[A-Za-z])\s+(bis)\b', r'\1\2', direccion, flags=re.IGNORECASE)
+    # Letra repetida suelta después de la misma letra pegada: "75A A 24" → "75A 24"
+    direccion = re.sub(r'(\d+([A-Za-z]))\s+\2(?=\s)', r'\1', direccion, flags=re.IGNORECASE)
     # Simplificar letras repetidas: "102AA" → "102A"
     # (sin tocar la letra que precede a BIS: "48BBIS" no es "48BIS")
     direccion = re.sub(r'(\d+)([A-Za-z])\2+(?![Ii][Ss])', r'\1\2', direccion)

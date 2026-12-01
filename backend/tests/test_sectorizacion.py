@@ -255,6 +255,24 @@ def test_suba_o_esperanza_sueltos_no_cambian_y_cll_es_calle(indice, direccion, d
     assert sectorizar(direccion, indice).direccion_estandarizada == dir_std
 
 
+@pytest.mark.parametrize("direccion,dir_std", [  # direcciones reales que quedaban sin zona (2026-12-01)
+    ("Calke 70A No 56B 43 casa", "CL 70A 56B 43"),
+    ("Carrer 54 #64A-75 Parque Central Salitre etapa 1 torre 3 apto 501", "CR 54 64A 75"),
+    ("ave 80 # 60-95 int 8 apto 208", "CL 80 60 95"),
+    ("AvKr 20 # 83A - 49 apto 305 edificio Autopista", "CR 20 83A 49"),
+    ("Av Cra 30 # 63-20", "CR 30 63 20"),
+    ("Calle 75A aA# 24-29 Segundo piso", "CL 75A 24 29"),
+    ("Calle cra 28 no64 51 casa 2 piso", "CR 28 64 51"),
+    ("Calle Calle 64 # de casa 20-34 Apartamento 3 piso", "CL 64 20 34"),
+    # lo que ya funcionaba sigue igual
+    ("Av 68 # 75-20", "CR 68 75 20"),
+    ("AV 9 # 100-20", "CR 9 100 20"),
+    ("Avenida 80 # 70-15", "CL 80 70 15"),
+])
+def test_errores_de_digitacion(indice, direccion, dir_std):
+    assert sectorizar(direccion, indice).direccion_estandarizada == dir_std
+
+
 @pytest.mark.parametrize("direccion,dir_std", [
     ("autopista norte # 93-85 restaurante", "CR 20 93 85"),  # direcciones reales de despachos
     ("Autopista norte #87-33 clínica Retornar Clínica Retornar", "CR 20 87 33"),
