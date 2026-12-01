@@ -88,6 +88,10 @@ func TestReplicaContraPostgres(t *testing.T) {
 	if !r.Conciliacion.OK() || r.Conciliacion.Incluidos != 2 {
 		t.Fatalf("conciliación: %+v", r.Conciliacion)
 	}
+	var buena *time.Time
+	if err := pool.QueryRow(ctx, `SELECT ultima_buena FROM `+esquema+`._archivos WHERE tabla = 'guia2601'`).Scan(&buena); err != nil || buena == nil {
+		t.Fatalf("la primera pasada buena debe dejar ultima_buena: %v %v", buena, err)
+	}
 
 	var nombre, valor, orden, crudo string
 	var fecha time.Time

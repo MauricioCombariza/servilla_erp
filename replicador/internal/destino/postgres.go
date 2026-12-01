@@ -249,8 +249,10 @@ func (p Postgres) Contar(ctx context.Context, tabla string, f *Filtro) (int64, *
 
 // GuardarEstado deja la marca y el resultado de la pasada (error vacío = bien).
 func (p Postgres) GuardarEstado(ctx context.Context, tabla, recurso, ruta, marca string, registros int64, fallo string) error {
-	q := fmt.Sprintf(`INSERT INTO %s (tabla, recurso, ruta, marca, registros, ultima_pasada, ultimo_error)
-		VALUES ($1, $2, $3, $4, $5, now(), NULLIF($6, ''))
+	// ultima_buena también en el INSERT: la primera pasada buena de un archivo no pasa por el
+	// ON CONFLICT y quedaba en NULL (2026-12-01: 28 de 29 tablas en la carga inicial).
+	q := fmt.Sprintf(`INSERT INTO %s (tabla, recurso, ruta, marca, registros, ultima_pasada, ultimo_error, ultima_buena)
+		VALUES ($1, $2, $3, $4, $5, now(), NULLIF($6, ''), CASE WHEN $6 = '' THEN now() END)
 		ON CONFLICT (tabla) DO UPDATE SET recurso = EXCLUDED.recurso, ruta = EXCLUDED.ruta,
 		  marca = CASE WHEN EXCLUDED.ultimo_error IS NULL THEN EXCLUDED.marca ELSE %s.marca END,
 		  registros = CASE WHEN EXCLUDED.ultimo_error IS NULL THEN EXCLUDED.registros ELSE %s.registros END,
