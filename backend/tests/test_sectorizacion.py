@@ -274,6 +274,21 @@ def test_errores_de_digitacion(indice, direccion, dir_std):
 
 
 @pytest.mark.parametrize("direccion,dir_std", [
+    ("AV NQS # 63-20", "CR 30 63 20"),
+    ("NQS 65 20 local 3", "CR 30 65 20"),
+    ("Carrera NQS # 70-15", "CR 30 70 15"),
+    ("Avenida NQS No 68A-10", "CR 30 68A 10"),
+    ("av. n.q.s. #75-30", "CR 30 75 30"),
+    ("AK NQS 64 20", "CR 30 64 20"),
+    ("Avenida Carrera NQS 66 15", "CR 30 66 15"),
+    ("Carrera 30 NQS # 63-20", "CR 30 63 20"),
+    ("nqs#72-40 apto 2", "CR 30 72 40"),
+])
+def test_nqs_es_la_carrera_30(indice, direccion, dir_std):
+    assert sectorizar(direccion, indice).direccion_estandarizada == dir_std
+
+
+@pytest.mark.parametrize("direccion,dir_std", [
     ("autopista norte # 93-85 restaurante", "CR 20 93 85"),  # direcciones reales de despachos
     ("Autopista norte #87-33 clínica Retornar Clínica Retornar", "CR 20 87 33"),
     ("AUTOPISTA NORTE 80 10", "CR 20 80 10"),

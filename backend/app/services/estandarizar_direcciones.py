@@ -27,6 +27,7 @@ Cambios respecto a dirnum (aprobados por el usuario):
   - 2026-12-01: errores de digitación de despachos sin zona: "Calke" (calle), "Carrer" (carrera),
     "ave" (av), "AvKr 20"/"Av Cra 20" (CR), "AvCl 80" (CL), "no64" pegado, "# de casa 20-34",
     letra repetida suelta ("75A aA# 24-29"). "Avenida 80" es la CL 80, no la CR 80.
+  - 2026-12-01: NQS (AV NQS, NQS, CARRERA NQS, AK NQS, "N.Q.S.") → CR 30.
 """
 
 import re
@@ -115,6 +116,8 @@ def preprocesar_direccion(direccion):
         # "AV/AK/AVENIDA [CARRERA|CRA|KR] [DE LA|LA] ESPERANZA" y "... SUBA" → CR 60 (2026-12-01)
         _AV_CARRERA + r'(?:DE\s+)?(?:LA\s*)?ESPERANZA\b': 'CR 60',
         _AV_CARRERA + r'SUBA\b': 'CR 60',
+        # NQS con o sin AV/AK/CARRERA delante ("AV NQS", "NQS", "Carrera NQS", "N Q S") → CR 30
+        r'\b(?:(?:AV\w*|AK)\s+)?(?:(?:CARRERA|CRA|CR|KRA|KR|K)\s+)?N\s*Q\s*S\b': 'CR 30',
     }
     for patron, reemplazo in nombres_vias.items():
         direccion = re.sub(patron, reemplazo, direccion, flags=re.IGNORECASE)
