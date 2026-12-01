@@ -32,6 +32,11 @@ type Samba struct {
 	Recursos map[string]string // recurso lógico → nombre del recurso compartido en el SCO
 	Opciones []string          // --option extra (p. ej. "client ntlmv2 auth = no")
 	Espera   time.Duration     // tope para Info; 0 = 30 s
+	// Tope de smbclient para cada respuesta del SCO (-t). Su valor por defecto, 20 s, no
+	// sirve aquí: smbclient lee en paralelo, y si el replicador deja de leer la FIFO más de
+	// 20 s (mientras sube un lote a Postgres por el túnel) corta con NT_STATUS_IO_TIMEOUT y
+	// el archivo llega incompleto (2026-12-01). 0 = 300 s.
+	Timeout time.Duration
 }
 
 func (s Samba) args(recurso, comando string) ([]string, error) {
@@ -40,7 +45,7 @@ func (s Samba) args(recurso, comando string) ([]string, error) {
 		return nil, fmt.Errorf("recurso %q no configurado", recurso)
 	}
 	a := []string{"//" + s.Servidor + "/" + nombre, "-I", s.IP, "-p", strconv.Itoa(s.puerto()),
-		"-A", s.Auth, "-m", "NT1", "--option=client min protocol=NT1"}
+		"-A", s.Auth, "-m", "NT1", "-t", strconv.Itoa(s.timeout()), "--option=client min protocol=NT1"}
 	for _, o := range s.Opciones {
 		a = append(a, "--option="+o)
 	}
@@ -52,6 +57,13 @@ func (s Samba) puerto() int {
 		return 139
 	}
 	return s.Puerto
+}
+
+func (s Samba) timeout() int {
+	if s.Timeout <= 0 {
+		return 300
+	}
+	return int(s.Timeout / time.Second)
 }
 
 func (s Samba) binario() string {
@@ -100,10 +112,10 @@ func (s Samba) Info(ctx context.Context, recurso, ruta string) (Info, error) {
 
 // lectorSamba lee de la FIFO que llena smbclient.
 type lectorSamba struct {
-	f      *os.File
-	dir    string
-	fin    chan error
-	cmd    *exec.Cmd
+	f       *os.File
+	dir     string
+	fin     chan error
+	cmd     *exec.Cmd
 	errb    *bytes.Buffer
 	cerrado bool
 }
