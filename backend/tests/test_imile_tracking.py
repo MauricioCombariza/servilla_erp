@@ -314,6 +314,22 @@ async def test_corrida_detenida_deja_las_guias_pendientes(sesion, seriales):
     assert nulos == 5
 
 
+async def test_rango_de_fechas_y_avance(sesion, seriales):
+    """El botón del informe de tiempo de entrega: solo las entregadas en el rango."""
+    import app.services.imile_tracking as mod
+    async with AsyncSessionLocal() as db:
+        assert await mod.contar_pendientes(db, date(2026, 11, 19), date(2026, 11, 19)) >= 1
+        solo_19 = (await db.execute(mod._PENDIENTES, {"limite": 100, **mod._params(
+            date(2026, 11, 19), date(2026, 11, 19))})).scalars().all()
+    assert [g for g in solo_19 if g.startswith("FAKE-TRK-")] == ["FAKE-TRK-2NOV"]
+
+    resumen = await completar_tracking_pendiente(
+        consulta=_SoloPrueba(sesion=sesion, pausa_s=0), desde=date(2026, 11, 19), hasta=date(2026, 11, 19))
+    assert _FakeImile.consultas_tracking == ["FAKE-TRK-2NOV"]
+    assert resumen.guardadas == 1 and not resumen.en_curso and resumen.terminada
+    assert mod.ultima_corrida is resumen and resumen.procesadas == resumen.total
+
+
 def test_novedades_se_guardan_como_json_legible():
     t = leer_tracking({"status": "success", "resultObject": {"trackInfo": {
         "G": TRACKING["FAKE-TRK-2NOV"]}}}, "G")

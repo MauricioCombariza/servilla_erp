@@ -18,6 +18,7 @@ class GuiaTiempoEntregaRow(BaseModel):
     cumple: bool | None  # None = falta el tracking para calcularlo
     alertas: list[str]  # calidad de datos: sin_tracking, negativo, mas_7_dias, ajuste_al_piso
     fuente_inicio: str | None  # "tracking" | "bodega" (≤ 2 días, sin consultar el tracking) | None
+    zona: str | None  # zona del despacho (o de la tula); None = sin zona
 
 
 class ResumenTiempoEntrega(BaseModel):
@@ -43,6 +44,21 @@ class ResumenTiempoEntrega(BaseModel):
     alertas: dict[str, int]
 
 
+class ResumenZonaTiempoEntrega(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    zona: str
+    total: int
+    medidas: int
+    cumplen: int
+    porcentaje_cumple: float | None
+    promedio_horas_reales: float | None
+    promedio_horas_ajustadas: float | None
+    p90_horas_ajustadas: float | None
+    con_devoluciones: int
+    sin_tracking: int
+
+
 class TiempoEntregaResponse(BaseModel):
     desde: date
     hasta: date
@@ -50,4 +66,28 @@ class TiempoEntregaResponse(BaseModel):
     descuento_horas: int
     descuento_reprogramacion_horas: int
     resumen: ResumenTiempoEntrega
+    por_zona: list[ResumenZonaTiempoEntrega]
     guias: list[GuiaTiempoEntregaRow]
+
+
+class TrackingPendientes(BaseModel):
+    pendientes: int  # sin tracking, de más de 2 días desde la bodega y con intentos disponibles
+    activo: bool     # IMILE_TRACKING_ACTIVO
+
+
+class TrackingCorrida(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    en_curso: bool
+    desde: date | None
+    hasta: date | None
+    iniciada: datetime | None
+    terminada: datetime | None
+    total: int
+    procesadas: int
+    guardadas: int
+    sin_tracking: int
+    errores: int
+    sin_consultar: int
+    detenida: str | None
+    primer_error: str | None

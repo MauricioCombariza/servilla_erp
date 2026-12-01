@@ -11,6 +11,7 @@ Verifica que:
   7. Línea base: mediana, percentil 90 y % que cumple sin descuento.
   8. Sin tracking y ≤ 2 días desde el escaneo en bodega (tula o, si no, f_esc a las 00:00):
      cumple, medida desde la bodega con 0 devoluciones. Con más de 2 días sigue sin tracking.
+  9. Zona: la del despacho (paquetes_despacho) o, si no está, la de la tula; resumen por zona.
 """
 import json
 from datetime import date, datetime, timedelta, timezone
@@ -62,9 +63,12 @@ _GUIAS = {
 # f_esc distinto al del día por defecto (2026-11-18)
 _F_ESC = {"TE-TEST-SINTRK": "2026-11-15", "TE-TEST-BODEGA": "2026-11-15", "TE-TEST-FESC": "2026-11-19",
           "TE-TEST-BODEGA60": "2026-11-19"}
-# Escaneo en bodega (tula_seriales.fecha_escaneo)
-_TULA = {"TE-TEST-BODEGA": datetime(2026, 11, 17, 10, 0, tzinfo=_BOG),
-         "TE-TEST-BODEGA60": datetime(2026, 11, 17, 0, 0, tzinfo=_BOG)}
+# Escaneo en bodega (tula_seriales.fecha_escaneo, zona)
+_TULA = {"TE-TEST-BODEGA": (datetime(2026, 11, 17, 10, 0, tzinfo=_BOG), "TE-SUR"),
+         "TE-TEST-BODEGA60": (datetime(2026, 11, 17, 0, 0, tzinfo=_BOG), "TE-SUR")}
+# Zona del despacho sectorizado: gana a la de la tula (BODEGA60)
+_DESPACHO = {"TE-TEST-RAPIDA": "TE-NORTE", "TE-TEST-1DEV": "TE-NORTE", "TE-TEST-LENTA": "TE-NORTE",
+             "TE-TEST-BODEGA60": "TE-NORTE"}
 
 
 def test_calcular():
@@ -128,6 +132,7 @@ async def guias():
     async def borrar(db):
         await db.execute(text("DELETE FROM seriales_gestion WHERE serial LIKE 'TE-TEST-%'"))
         await db.execute(text("DELETE FROM tulas WHERE codigo = 'TE-TEST-TULA'"))  # cascada a tula_seriales
+        await db.execute(text("DELETE FROM paquetes_despacho WHERE serial LIKE 'TE-TEST-%'"))
 
     async with AsyncSessionLocal() as db:
         await borrar(db)
@@ -145,11 +150,15 @@ async def guias():
             INSERT INTO tulas (codigo, sin_etiqueta, estado, usuario, fecha)
             VALUES ('TE-TEST-TULA', FALSE, 'cerrada', 'te_test', '2026-11-17') RETURNING id
         """))).scalar()
-        for serial, escaneo in _TULA.items():
+        for serial, (escaneo, zona) in _TULA.items():
             await db.execute(text("""
-                INSERT INTO tula_seriales (tula_id, serial, en_tabla, fecha_escaneo)
-                VALUES (:t, :s, TRUE, :f)
-            """), {"t": tula_id, "s": serial, "f": escaneo})
+                INSERT INTO tula_seriales (tula_id, serial, en_tabla, zona, fecha_escaneo)
+                VALUES (:t, :s, TRUE, :z, :f)
+            """), {"t": tula_id, "s": serial, "z": zona, "f": escaneo})
+        for serial, zona in _DESPACHO.items():
+            await db.execute(text(
+                "INSERT INTO paquetes_despacho (serial, zona, f_emi) VALUES (:s, :z, '2026-11-17')"
+            ), {"s": serial, "z": zona})
         await db.commit()
     yield
     async with AsyncSessionLocal() as db:
@@ -177,6 +186,12 @@ async def test_informe_por_rango(client, auth_headers, guias):
     b60 = por_guia["TE-TEST-BODEGA60"]
     assert (b60["fuente_inicio"], b60["cumple"], b60["alertas"]) == (None, None, ["sin_tracking"])
     assert por_guia["TE-TEST-1DEV"]["fuente_inicio"] == "tracking"
+
+    # Zona: despacho primero, si no la de la tula, si no ninguna
+    assert por_guia["TE-TEST-RAPIDA"]["zona"] == "TE-NORTE"
+    assert por_guia["TE-TEST-BODEGA60"]["zona"] == "TE-NORTE"
+    assert por_guia["TE-TEST-BODEGA"]["zona"] == "TE-SUR"
+    assert por_guia["TE-TEST-NOCHE"]["zona"] is None
 
     dev = por_guia["TE-TEST-1DEV"]
     assert (dev["devoluciones"], dev["horas_reales"], dev["horas_ajustadas"], dev["cumple"]) == (1, 60.0, 36.0, True)
@@ -214,6 +229,12 @@ async def test_informe_por_rango(client, auth_headers, guias):
         assert (res["cumplen_sin_descuento"], res["porcentaje_cumple_sin_descuento"]) == (5, 55.6)
         assert res["alertas"] == {"sin_tracking": 2, "negativo": 1, "mas_7_dias": 1, "ajuste_al_piso": 1}
 
+        # Por zona: de la peor a la mejor, "Sin zona" al final
+        zonas = [(z["zona"], z["total"], z["medidas"], z["cumplen"], z["porcentaje_cumple"], z["sin_tracking"])
+                 for z in data["por_zona"]]
+        assert zonas[:2] == [("TE-NORTE", 4, 3, 2, 66.7, 1), ("TE-SUR", 1, 1, 1, 100.0, 0)]
+        assert zonas[2][0] == "Sin zona" and zonas[2][1] == 7
+
 
 async def test_rango_invertido(client, auth_headers):
     r = await client.get("/api/tiempo-entrega", params={"desde": "2026-11-19", "hasta": "2026-11-18"},
@@ -226,3 +247,50 @@ async def test_excel(client, auth_headers, guias):
                          headers=auth_headers)
     assert r.status_code == 200
     assert r.content[:2] == b"PK"  # xlsx = zip
+    import io
+
+    from openpyxl import load_workbook
+    libro = load_workbook(io.BytesIO(r.content))
+    assert libro.sheetnames == ["Detalle", "Resumen", "Por zona"]
+    assert libro["Detalle"].cell(row=3, column=2).value == "Zona"  # fila 1 título, 3 encabezados
+
+
+# ── Botón "Consultar tracking pendiente" ─────────────────────────────────────
+
+async def test_boton_tracking(client, auth_headers, guias, monkeypatch):
+    import asyncio
+
+    from app.config import settings
+    from app.services import imile_tracking as trk
+
+    rango = {"desde": "2026-11-18", "hasta": "2026-11-19"}
+    r = await client.get("/api/tiempo-entrega/tracking/pendientes", params=rango, headers=auth_headers)
+    assert r.status_code == 200 and r.json()["pendientes"] >= 1
+
+    monkeypatch.setattr(settings, "imile_tracking_activo", False)
+    r = await client.post("/api/tiempo-entrega/tracking", params=rango, headers=auth_headers)
+    assert r.status_code == 503
+
+    monkeypatch.setattr(settings, "imile_tracking_activo", True)
+    llamadas, soltar = [], asyncio.Event()
+
+    async def falsa(limite, desde, hasta):
+        llamadas.append((desde, hasta))
+        async with trk._en_curso:
+            trk.ultima_corrida = trk.ResumenTracking(desde=desde, hasta=hasta, en_curso=True, total=4)
+            await soltar.wait()
+            trk.ultima_corrida.en_curso = False
+    monkeypatch.setattr(trk, "completar_tracking_pendiente", falsa)
+
+    r = await client.post("/api/tiempo-entrega/tracking", params=rango, headers=auth_headers)
+    assert r.status_code == 202, r.text
+    assert r.json()["en_curso"] and r.json()["total"] == 4
+    assert llamadas == [(date(2026, 11, 18), date(2026, 11, 19))]
+    # mientras corre, otro clic no arranca otra
+    assert (await client.post("/api/tiempo-entrega/tracking", params=rango,
+                              headers=auth_headers)).status_code == 409
+    assert (await client.get("/api/tiempo-entrega/tracking/estado", headers=auth_headers)).json()["en_curso"]
+    soltar.set()
+    from app.routers import tiempo_entrega as router_te
+    await router_te._tarea
+    assert not (await client.get("/api/tiempo-entrega/tracking/estado", headers=auth_headers)).json()["en_curso"]
