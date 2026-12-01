@@ -320,6 +320,29 @@ class PropuestaOut(BaseModel):
 class PropuestasPendientes(BaseModel):
     ultima_recepcion: datetime | None
     pendientes: list[PropuestaOut]
+    puede_revisar_correos: bool = False  # el botón "Revisar mis correos" (solo su dueño)
+
+
+class RevisionCorreoIniciada(BaseModel):
+    id: int
+
+
+class RevisionCorreoOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    estado: Literal["en_curso", "ok", "error"]
+    paso: str | None
+    created_at: datetime
+    terminada_en: datetime | None
+    total_correos: int | None
+    de_personas: int | None
+    propuestas_creadas: int | None
+    propuestas_duplicadas: int | None
+    marcados_leidos: int | None
+    buzones: list[dict] | None
+    analisis: dict | None
+    error: str | None
 
 
 class PropuestaAprobar(BaseModel):

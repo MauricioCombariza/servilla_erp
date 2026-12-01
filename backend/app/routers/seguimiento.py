@@ -2,12 +2,13 @@ import hashlib
 import hmac
 from datetime import date, timedelta
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import require_page
 from app.config import settings
 from app.database import get_db
+from app.models.seguimiento import RevisionCorreo
 from app.schemas.seguimiento import (
     CategoriaProyecto,
     DistribuirRequest,
@@ -27,12 +28,15 @@ from app.schemas.seguimiento import (
     RecurrenteUpdate,
     Responsable,
     ResumenSeguimiento,
+    RevisionCorreoIniciada,
+    RevisionCorreoOut,
     SemanaDetalle,
     SemanasAnio,
     TareaCreate,
     TareaOut,
     TareaUpdate,
 )
+from app.services import revision_correos as correos
 from app.services import seguimiento_service as svc
 
 router = APIRouter(prefix="/api/seguimiento", tags=["seguimiento"])
@@ -221,7 +225,7 @@ async def recibir_propuestas(body: PropuestasLote, db: AsyncSession = Depends(ge
 
 @router.get("/propuestas", response_model=PropuestasPendientes)
 async def propuestas(db: AsyncSession = Depends(get_db), user: dict = _auth):
-    return await svc.listar_propuestas(db, user)
+    return await svc.listar_propuestas(db, user) | {"puede_revisar_correos": correos.autorizado(user)}
 
 
 @router.post("/propuestas/{propuesta_id}/aprobar", response_model=TareaOut, status_code=status.HTTP_201_CREATED)
@@ -234,3 +238,38 @@ async def aprobar_propuesta(propuesta_id: int, body: PropuestaAprobar, db: Async
 @router.post("/propuestas/{propuesta_id}/descartar", status_code=status.HTTP_204_NO_CONTENT)
 async def descartar_propuesta(propuesta_id: int, db: AsyncSession = Depends(get_db), user: dict = _auth):
     await svc.descartar_propuesta(db, user, propuesta_id)
+
+
+# ── Revisar mis correos (solo CORREO_REVISION_USUARIO) ──────────────────────
+
+def _dueno_correos(user: dict = _auth) -> dict:
+    if not correos.autorizado(user):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Solo para el dueño de los buzones")
+    return user
+
+
+@router.post("/correos/revisar", response_model=RevisionCorreoIniciada, status_code=status.HTTP_202_ACCEPTED)
+async def revisar_correos(db: AsyncSession = Depends(get_db), user: dict = Depends(_dueno_correos)):
+    try:
+        rev = await correos.iniciar(db, user)
+    except correos.RevisionEnCursoError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
+    except correos.RevisionCorreoError as e:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)) from e
+    return {"id": rev.id}
+
+
+@router.get("/correos/revision", response_model=RevisionCorreoOut | None)
+async def ultima_revision_correos(db: AsyncSession = Depends(get_db), _=Depends(_dueno_correos)):
+    return await correos.ultima(db)
+
+
+@router.get("/correos/revision/{revision_id}/pdf")
+async def pdf_revision_correos(revision_id: int, db: AsyncSession = Depends(get_db), _=Depends(_dueno_correos)):
+    rev = await db.get(RevisionCorreo, revision_id)
+    if not rev or not rev.analisis:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Esa revisión no tiene análisis")
+    pdf = correos.generar_pdf(rev.analisis)
+    nombre = f"resumen_correos_{rev.analisis.get('fecha') or rev.id}.pdf"
+    return Response(content=pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{nombre}"'})
