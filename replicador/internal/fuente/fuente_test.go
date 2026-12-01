@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"servilla/replicador/internal/fuente"
 )
@@ -15,6 +16,7 @@ import (
 // smbclient falso: "ls" responde una línea como la del SCO y "get X destino" copia el
 // archivo de la carpeta de datos al destino (la FIFO). Clave "mala" = error de acceso.
 const falso = `#!/bin/sh
+[ -n "$ARGS" ] && echo "$@" > "$ARGS"
 datos="$DATOS"
 cmd=""
 auth=""
@@ -78,6 +80,28 @@ func TestSambaInfoYAbrir(t *testing.T) {
 	}
 	if err := r.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// smbclient corta con NT_STATUS_IO_TIMEOUT si el lector se detiene más que su -t (20 s por
+// defecto): el replicador debe pasar siempre un -t holgado.
+func TestSambaTimeout(t *testing.T) {
+	s := preparar(t, "buena")
+	args := filepath.Join(t.TempDir(), "args")
+	t.Setenv("ARGS", args)
+	ctx := context.Background()
+	for _, c := range []struct {
+		timeout time.Duration
+		quiere  string
+	}{{0, " -t 300 "}, {90 * time.Second, " -t 90 "}} {
+		s.Timeout = c.timeout
+		if _, err := s.Info(ctx, "guias", "guia2601.his"); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(args)
+		if !strings.Contains(string(b), c.quiere) {
+			t.Fatalf("timeout %v: argumentos %q sin %q", c.timeout, b, c.quiere)
+		}
 	}
 }
 

@@ -32,6 +32,8 @@ type Fuente struct {
 	Auth     string            `json:"auth"`
 	Recursos map[string]string `json:"recursos"` // samba: recurso lógico → recurso del SCO; local: → carpeta
 	Opciones []string          `json:"opciones"`
+	// Segundos que smbclient espera cada respuesta del SCO (-t); 0 = 300
+	TimeoutSegundos int `json:"timeout_segundos"`
 }
 
 type Archivo struct {
@@ -96,7 +98,8 @@ func (c Config) LaFuente() fuente.Fuente {
 		return fuente.Local{Carpetas: c.Fuente.Recursos}
 	}
 	return fuente.Samba{Servidor: c.Fuente.Servidor, IP: c.Fuente.IP, Puerto: c.Fuente.Puerto,
-		Auth: c.Fuente.Auth, Recursos: c.Fuente.Recursos, Opciones: c.Fuente.Opciones}
+		Auth: c.Fuente.Auth, Recursos: c.Fuente.Recursos, Opciones: c.Fuente.Opciones,
+		Timeout: time.Duration(c.Fuente.TimeoutSegundos) * time.Second}
 }
 
 // LosArchivos devuelve la lista para el replicador.

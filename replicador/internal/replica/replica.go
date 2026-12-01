@@ -154,14 +154,19 @@ func (r Replicador) copiar(ctx context.Context, a Archivo, previo destino.Estado
 	}
 	var filas []destino.Fila
 	var fuera []uint32
+	var leidos int64
 	for {
 		reg, err := l.Siguiente()
 		if err != nil {
 			if errors.Is(err, io.EOF) { // io.ErrUnexpectedEOF (archivo cortado) no es fin
 				break
 			}
-			return con, fmt.Errorf("registro %d: %w", reg.Recno, err)
+			// La causa suele estar en la fuente (p. ej. smbclient cortó por timeout):
+			// se cierra ya para traer su error junto al de la lectura.
+			cerrada = true
+			return con, errors.Join(fmt.Errorf("registro %d de %d: %w", leidos+1, l.Enc.Registros, err), lectura.Close())
 		}
+		leidos++
 		if iFiltro >= 0 {
 			v := dbf.Leer(campos[iFiltro], reg.Crudo)
 			if !v.Nulo && !v.Invalido && v.Fecha.Before(a.Filtro.Desde) {
