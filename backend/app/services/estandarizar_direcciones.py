@@ -21,6 +21,9 @@ Cambios respecto a dirnum (aprobados por el usuario):
     antes de extraer el cardinal, para que "CL 48 T Bis Sur # 1C-21" saque el SUR.
   - 2026-10-29: guiones tipográficos Unicode (‐ ‑ ‒ – — ― −) se leen como "-".
   - 2026-11-17: "Callé" (con tilde) se lee como calle.
+  - 2026-12-01: Avenida Suba (AV/AVENIDA/AVDA/AK SUBA, con o sin "CARRERA"/"CRA" en medio) → CR 60;
+    "Avenida Carrera La Esperanza" (con CARRERA/CRA en medio, o AK) también → CR 60.
+    "Suba" suelto (barrio/localidad) no se toca.
 """
 
 import re
@@ -33,6 +36,12 @@ import pandas as pd
 _AUTOPISTA_NORTE = re.compile(
     r'\b(?:AV\w*\s+)?AUT\w*\s*NORTE\b(?=[\s#°]*(?:No?\b)?[\s#°]*(\d+))', re.IGNORECASE
 )
+
+
+# Prefijo de avenida con nombre que es carrera: "AV", "AVENIDA", "AVDA", "AK" y, opcional,
+# "CARRERA/CRA/CR/KRA/KR/K" en medio ("Avenida Carrera Suba", "Av Cra La Esperanza").
+# Los puntos ya se quitaron antes de aplicarlo.
+_AV_CARRERA = r'\b(?:AV\w*|AK)\s+(?:(?:CARRERA|CRA|CR|KRA|KR|K)\s+)?'
 
 
 def _carrera_autopista_norte(m):
@@ -89,7 +98,9 @@ def preprocesar_direccion(direccion):
         r'\bAV\w*\s+BOYACA\b': 'CR 72',
         r'\bAV\w*\s+CIUDAD\s+DE\s+CALI\b': 'CR 86',
         r'\bAV\w*\s+CARACAS\b': 'CR 14',
-        r'\bAV\w*\s+(?:DE\s+)?(?:LA\s*)?ESPERANZA\b': 'CR 60',
+        # "AV/AK/AVENIDA [CARRERA|CRA|KR] [DE LA|LA] ESPERANZA" y "... SUBA" → CR 60 (2026-12-01)
+        _AV_CARRERA + r'(?:DE\s+)?(?:LA\s*)?ESPERANZA\b': 'CR 60',
+        _AV_CARRERA + r'SUBA\b': 'CR 60',
     }
     for patron, reemplazo in nombres_vias.items():
         direccion = re.sub(patron, reemplazo, direccion, flags=re.IGNORECASE)

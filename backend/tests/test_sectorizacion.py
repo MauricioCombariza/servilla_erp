@@ -222,8 +222,36 @@ def test_guion_bajo_separa_como_guion(indice, direccion, dir_std):
     ("Avenida de la Esperanza 70 10", "CR 60 70 10"),
     ("avenida esperanza 70 10", "CR 60 70 10"),
     ("av laesperanza 70-10", "CR 60 70 10"),
+    # 2026-12-01: con CARRERA/CRA en medio o AK
+    ("AVENIDA CARRERA LA ESPERANZA # 70-20", "CR 60 70 20"),
+    ("Av. Cra. La Esperanza 70-20", "CR 60 70 20"),
+    ("AK LA ESPERANZA 70 20", "CR 60 70 20"),
+    ("Av Kr Esperanza #68-15", "CR 60 68 15"),
 ])
 def test_avenida_la_esperanza_es_la_carrera_60(indice, direccion, dir_std):
+    assert sectorizar(direccion, indice).direccion_estandarizada == dir_std
+
+
+@pytest.mark.parametrize("direccion,dir_std", [
+    ("AV SUBA # 95-20", "CR 60 95 20"),
+    ("Avenida Suba 95 20 apto 301", "CR 60 95 20"),
+    ("AVENIDA CARRERA SUBA # 95-20", "CR 60 95 20"),
+    ("Av. Cra. Suba No 100-15", "CR 60 100 15"),
+    ("AK SUBA 95 20", "CR 60 95 20"),
+    ("avda suba #98a-10", "CR 60 98A 10"),
+])
+def test_avenida_suba_es_la_carrera_60(indice, direccion, dir_std):
+    assert sectorizar(direccion, indice).direccion_estandarizada == dir_std
+
+
+@pytest.mark.parametrize("direccion,dir_std", [
+    ("barrio suba CL 145 # 91-20", "CL 145 91 20"),
+    ("CL 145 # 91-20 Suba", "CL 145 91 20"),
+    ("Barrio La Esperanza CL 24 # 70-20", "CL 24 70 20"),
+    ("CLL 72 # 20-03", "CL 72 20 03"),
+    ("Cll. 68 No 28b-17", "CL 68 28B 17"),
+])
+def test_suba_o_esperanza_sueltos_no_cambian_y_cll_es_calle(indice, direccion, dir_std):
     assert sectorizar(direccion, indice).direccion_estandarizada == dir_std
 
 
