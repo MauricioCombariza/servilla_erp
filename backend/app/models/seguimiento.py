@@ -2,7 +2,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import Boolean, Date, ForeignKey, Integer, Numeric, SmallInteger, String, Text, text
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import TIMESTAMP
 
@@ -90,3 +90,23 @@ class PropuestaTarea(Base):
     resuelta_por: Mapped[int | None] = mapped_column(Integer, ForeignKey("usuarios.id", ondelete="SET NULL"))
     resuelta_en: Mapped[datetime | None] = mapped_column(_ts)
     created_at: Mapped[datetime] = mapped_column(_ts, server_default=_now)
+
+
+class RevisionCorreo(Base):
+    """Una corrida de "Revisar mis correos" (app/services/revision_correos.py)."""
+    __tablename__ = "revisiones_correo"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    estado: Mapped[str] = mapped_column(String(10), default="en_curso")  # en_curso | ok | error
+    paso: Mapped[str | None] = mapped_column(String(60))
+    iniciada_por: Mapped[int | None] = mapped_column(Integer, ForeignKey("usuarios.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(_ts, server_default=_now)
+    terminada_en: Mapped[datetime | None] = mapped_column(_ts)
+    total_correos: Mapped[int | None] = mapped_column(Integer)
+    de_personas: Mapped[int | None] = mapped_column(Integer)
+    propuestas_creadas: Mapped[int | None] = mapped_column(Integer)
+    propuestas_duplicadas: Mapped[int | None] = mapped_column(Integer)
+    marcados_leidos: Mapped[int | None] = mapped_column(Integer)
+    buzones: Mapped[list | None] = mapped_column(JSONB)
+    analisis: Mapped[dict | None] = mapped_column(JSONB)
+    error: Mapped[str | None] = mapped_column(Text)

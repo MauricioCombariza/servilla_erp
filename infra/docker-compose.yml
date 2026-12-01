@@ -56,6 +56,13 @@ services:
       # Llave del script de revisión de correos: solo sube propuestas a Seguimiento > Desde correo.
       # Vacía = recepción apagada. Va en infra/.env.
       SEGUIMIENTO_PROPUESTAS_LLAVE: ${SEGUIMIENTO_PROPUESTAS_LLAVE:-}
+      # "Revisar mis correos" (Seguimiento > Desde correo): solo para CORREO_REVISION_USUARIO.
+      # Contraseñas de aplicación de Google y llave de Gemini. Van en infra/.env.
+      CORREO_REVISION_USUARIO: ${CORREO_REVISION_USUARIO:-}
+      CORREO_CORP1_PASS:       ${CORREO_CORP1_PASS:-}
+      CORREO_PERSONAL_PASS:    ${CORREO_PERSONAL_PASS:-}
+      GEMINI_API_KEY:          ${GEMINI_API_KEY:-}
+      GEMINI_MODELO:           ${GEMINI_MODELO:-gemini-2.5-flash}
     volumes:
       # Sesión de iMile (app/services/imile_sesion.py): sobrevive a reinicios del
       # contenedor, así no hay que volver a iniciar sesión (~30 s) cada vez

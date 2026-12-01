@@ -172,6 +172,35 @@ export interface Propuesta {
 export interface PropuestasPendientes {
   ultima_recepcion: string | null;
   pendientes: Propuesta[];
+  puede_revisar_correos: boolean;
+}
+
+/** Análisis de "Revisar mis correos" (mismo formato que analisis_<fecha>.json del script). */
+export interface AnalisisCorreos {
+  fecha: string;
+  cobertura: string[];
+  resumen: string[];
+  pendientes: { prioridad: Prioridad; tema: string; accion: string; fecha: string; origen: string }[];
+  responder: { a: string; asunto: string; motivo: string }[];
+  tareas: { titulo: string; fecha_programada: string; fecha_limite: string | null; prioridad: Prioridad }[];
+  personales: string[];
+  informativos: string[];
+}
+
+export interface RevisionCorreos {
+  id: number;
+  estado: "en_curso" | "ok" | "error";
+  paso: string | null;
+  created_at: string;
+  terminada_en: string | null;
+  total_correos: number | null;
+  de_personas: number | null;
+  propuestas_creadas: number | null;
+  propuestas_duplicadas: number | null;
+  marcados_leidos: number | null;
+  buzones: { buzon: string; correos: number; de_personas: number; duplicados: number }[] | null;
+  analisis: AnalisisCorreos | null;
+  error: string | null;
 }
 
 export interface PropuestaAprobar {
@@ -221,6 +250,9 @@ export const seguimientoApi = {
   propuestas: () => api.get<PropuestasPendientes>(`${B}/propuestas`),
   aprobarPropuesta: (id: number, body: PropuestaAprobar) => api.post<Tarea>(`${B}/propuestas/${id}/aprobar`, body),
   descartarPropuesta: (id: number) => api.post(`${B}/propuestas/${id}/descartar`),
+  revisarCorreos: () => api.post<{ id: number }>(`${B}/correos/revisar`),
+  ultimaRevisionCorreos: () => api.get<RevisionCorreos | null>(`${B}/correos/revision`),
+  pdfRevisionCorreos: (id: number) => api.get(`${B}/correos/revision/${id}/pdf`, { responseType: "blob" }),
 
   recurrentes: () => api.get<Recurrente[]>(`${B}/recurrentes`),
   crearRecurrente: (body: RecurrenteInput) => api.post<Recurrente>(`${B}/recurrentes`, body),

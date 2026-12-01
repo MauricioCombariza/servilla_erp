@@ -41,6 +41,17 @@ class Settings(BaseSettings):
     # página. Vacía = recepción apagada. Generar: python -c "import secrets;print(secrets.token_urlsafe(32))"
     seguimiento_propuestas_llave: str = ""
 
+    # "Revisar mis correos" en Seguimiento > Desde correo (app/services/revision_correos.py):
+    # lee los buzones por IMAP, Gemini resume y propone tareas, y marca leídos los revisados.
+    # Solo lo ve el usuario CORREO_REVISION_USUARIO (username); vacío = botón apagado.
+    correo_revision_usuario: str = ""
+    correo_corp1_usuario: str = "mauricio.combariza@gruposervilla.com"
+    correo_corp1_pass: str = ""  # contraseña de aplicación de Google
+    correo_personal_usuario: str = "mcombarizav@gmail.com"
+    correo_personal_pass: str = ""
+    gemini_api_key: str = ""
+    gemini_modelo: str = "gemini-2.5-flash"
+
     allowed_origins: str = "http://localhost:5173"
     environment: str = "development"
 

@@ -3,6 +3,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { Check, Mail, X } from "lucide-react";
 import { seguimientoApi, type Prioridad, type Propuesta, type PropuestaAprobar } from "@/api/seguimiento";
 import { ErrorBox, PRIORIDAD, QK, btnPrimario, errorMsg, inputCls, useInvalidar } from "./comunes";
+import { RevisionCorreosPanel } from "./RevisionCorreosPanel";
 
 type Edicion = Required<Pick<Propuesta, "titulo" | "fecha_programada" | "prioridad">> & {
   fecha_limite: string; // "" = sin límite
@@ -78,7 +79,7 @@ export function PropuestasTab() {
           {data?.ultima_recepcion
             ? `Última revisión de correos recibida: ${new Date(data.ultima_recepcion).toLocaleString("es-CO", { dateStyle: "medium", timeStyle: "short" })}`
             : "Todavía no ha llegado ninguna revisión de correos"}
-          <span className="text-gray-400">· se envía con el script revisar_correos.py</span>
+          {!data?.puede_revisar_correos && <span className="text-gray-400">· se envía con el script revisar_correos.py</span>}
         </div>
         {pendientes.length > 1 && (
           <button
@@ -91,6 +92,7 @@ export function PropuestasTab() {
         )}
       </div>
       <ErrorBox msg={error} />
+      {data?.puede_revisar_correos && <RevisionCorreosPanel />}
 
       {!pendientes.length ? (
         <p className="rounded-xl border border-gray-200 bg-white p-6 text-center text-gray-500">No hay propuestas pendientes</p>
