@@ -26,15 +26,21 @@ from app.services.sectorizacion_service import (
 )
 
 SEMILLA = Path(__file__).resolve().parents[1] / "app" / "assets" / "sectorizacion_limites.csv"
-_MIGRACION_043 = Path(__file__).resolve().parents[1] / "app" / "migrations" / "versions" / "043_zonas_nombres_nuevos.py"
+_VERSIONES = Path(__file__).resolve().parents[1] / "app" / "migrations" / "versions"
+# Migraciones que renombran zonas por `orden`, en el orden en que se aplican.
+_MIGRACIONES_RENOMBRE = ["043_zonas_nombres_nuevos.py", "065_zona_cl66_68_cr24_30_a_60_4.py"]
 
 
 def _nombres_nuevos() -> dict[int, tuple[str, str]]:
-    """orden → (nombre anterior, nombre nuevo) de la migración 043."""
-    spec = importlib.util.spec_from_file_location("migracion_043", _MIGRACION_043)
-    modulo = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(modulo)
-    return modulo.CAMBIOS
+    """orden → (nombre anterior, nombre final) tras todas las migraciones que renombran zonas."""
+    cambios: dict[int, tuple[str, str]] = {}
+    for archivo in _MIGRACIONES_RENOMBRE:
+        spec = importlib.util.spec_from_file_location(archivo[:-3], _VERSIONES / archivo)
+        modulo = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(modulo)
+        for orden, (anterior, nuevo) in modulo.CAMBIOS.items():
+            cambios[orden] = (cambios.get(orden, (anterior,))[0], nuevo)
+    return cambios
 
 
 def _leer_semilla() -> list[LimiteSector]:
@@ -106,10 +112,10 @@ def test_todo_codigo_postal_tiene_localidad(limites):
     ("Carrera 22#63c-68 Carrera 22#63c-68,Bogota, D.C.~~~Barrios Unidos~~~~~~Carrera 22#63c-68 Carrera 22#63c-68",
      "CR 22 63C 68", "Barrios Unidos", "60_1"),
     ("cra 27 a # 66-38 almacén kimautos,Bogota, D.C.~~~Barrios Unidos~~~~~~cra 27 a # 66-38 almacén kimautos",
-     "CR 27A 66 38", "Barrios Unidos", "60_3"),
+     "CR 27A 66 38", "Barrios Unidos", "60_4"),  # CL 66–68 × CR 24–30 pasó a 60_4 (2026-12-01)
     ("Calle 71 # 21-21, Barrio Alcazarez Casa, Piso 2.,Bogota, D.C.~~~Barrios Unidos~~~~~~Calle 71 # 21-21, Barrio Alcazarez Casa, Piso 2.",
      "CL 71 21 21", "Barrios Unidos", "60_2"),
-    ("calle 68 #28b17 tirnda de bicicletas local", "CL 68 28B 17", "Barrios Unidos", "60_3"),
+    ("calle 68 #28b17 tirnda de bicicletas local", "CL 68 28B 17", "Barrios Unidos", "60_4"),
     ("transversal 14B Nu 42-43", "TR 14B 42 43", "Chapinero", None),
     ("CR 79Fbis 36A 16 BL8 INT 2 AP 403 SUR", "CR 79FBIS 36A 16 SUR", "Kennedy", None),
     ("CL 39A 73A 26 PS 2 SUR", "CL 39A 73A 26 SUR", "Kennedy", None),
@@ -138,7 +144,7 @@ def test_igual_que_dirnum(indice, direccion, dir_std, localidad, zona):
 @pytest.mark.parametrize("zona,direccion", [
     ("60_3", "CL 63 # 27-12"), ("60_1", "CL 64 # 20-11"), ("60_1", "CL 65 # 15-11"),
     ("60_1", "CL 67 # 20-11"), ("60_2", "CL 70 # 15-11"), ("60_2", "CL 70 # 20-11"),
-    ("60_3", "CL 67 # 27-11"), ("60_4", "CL 70 # 27-11"), ("60_7", "CL 70 # 49-11"),
+    ("60_4", "CL 67 # 27-11"), ("60_4", "CL 70 # 27-11"), ("60_7", "CL 70 # 49-11"),
     ("60_6", "CR 45 # 66-50"), ("60_5", "CR 45 # 63-50"), ("60_8", "CL 65 # 64-11"),
     ("60_3", "CL 64 # 27-11"), ("70_2", "CL 78 # 22-11"), ("70_1", "CL 74 # 22-11"),
     ("70_3", "CL 74 # 27-11"), ("70_4", "CL 78 # 27-11"), ("70_5", "CL 76 # 43-11"),
