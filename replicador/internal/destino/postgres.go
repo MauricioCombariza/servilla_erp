@@ -51,10 +51,19 @@ func (c Conciliacion) OK() bool {
 	return c.Incluidos == c.EnPG && c.SumaDBF.Cmp(c.SumaPG) == 0
 }
 
-// Filtro de fecha: solo filas con Campo >= Desde (o sin fecha válida, que no se pueden juzgar).
+// Filtro de fecha (retención): la fecha que decide es la primera válida entre Campo y los
+// de Respaldo, en ese orden; la fila entra solo si esa fecha es >= Desde. Si ninguna es
+// válida, la fila no entra: no se sabe si es de un año que no debe salir de la oficina
+// (2026-12-01: 36 guías de 2017 con f_emi vacía se habían colado en guia8851).
 type Filtro struct {
-	Campo string
-	Desde time.Time
+	Campo    string
+	Respaldo []string
+	Desde    time.Time
+}
+
+// Campos devuelve Campo seguido de los de Respaldo.
+func (f Filtro) Campos() []string {
+	return append([]string{f.Campo}, f.Respaldo...)
 }
 
 type Postgres struct {
@@ -231,8 +240,17 @@ func (p Postgres) Contar(ctx context.Context, tabla string, f *Filtro) (int64, *
 	q := fmt.Sprintf("SELECT count(*), coalesce(sum(_hash::numeric), 0)::text FROM %s", p.id(tabla))
 	var args []any
 	if f != nil {
-		col := pgx.Identifier{f.Campo}.Sanitize()
-		q += fmt.Sprintf(" WHERE %s >= $1 OR %s IS NULL", col, col)
+		// Las fechas vacías o inválidas del DBF quedan en NULL (ver Valor): COALESCE toma la
+		// misma fecha que el replicador, y si todas son NULL la fila no cuenta, igual que allá.
+		cols := make([]string, 0, len(f.Respaldo)+1)
+		for _, c := range f.Campos() {
+			cols = append(cols, pgx.Identifier{c}.Sanitize())
+		}
+		fecha := cols[0]
+		if len(cols) > 1 {
+			fecha = "COALESCE(" + strings.Join(cols, ", ") + ")"
+		}
+		q += fmt.Sprintf(" WHERE %s >= $1", fecha)
 		args = append(args, f.Desde)
 	}
 	var n int64

@@ -22,7 +22,7 @@ type Archivo struct {
 	Recurso string          // recurso de la fuente ("guias", "admin2", "retorno")
 	Ruta    string          // "guia2601.his"
 	Tabla   string          // tabla en el esquema legacy ("guia2601")
-	Filtro  *destino.Filtro // solo filas con Campo >= Desde (p. ej. f_emi desde 2025)
+	Filtro  *destino.Filtro // retención: primera fecha válida de Campo/Respaldo >= Desde
 }
 
 // Destino: lo que el replicador necesita de Postgres (en pruebas, uno en memoria).
@@ -120,15 +120,31 @@ func (r Replicador) copiar(ctx context.Context, a Archivo, previo destino.Estado
 	campos := l.Enc.Campos
 	con.RegistrosDBF = int64(l.Enc.Registros)
 
-	iFiltro := -1
+	// Filtro efectivo: Campo (obligatorio) y los de Respaldo que este DBF tenga. Es el mismo
+	// que va a Contar, para que Postgres cuente con las mismas columnas que se leyeron aquí.
+	var filtro *destino.Filtro
+	var iFechas []int
 	if a.Filtro != nil {
+		pos := make(map[string]int, len(campos))
 		for i, c := range campos {
-			if c.Nombre == a.Filtro.Campo {
-				iFiltro = i
-			}
+			pos[c.Nombre] = i
 		}
-		if iFiltro < 0 || campos[iFiltro].Tipo != 'D' {
+		i, ok := pos[a.Filtro.Campo]
+		if !ok || campos[i].Tipo != 'D' {
 			return con, fmt.Errorf("el filtro usa %q, que no es un campo de fecha de %s", a.Filtro.Campo, a.Ruta)
+		}
+		filtro = &destino.Filtro{Campo: a.Filtro.Campo, Desde: a.Filtro.Desde}
+		iFechas = []int{i}
+		for _, nombre := range a.Filtro.Respaldo {
+			i, ok := pos[nombre]
+			if !ok {
+				continue // este archivo no tiene ese campo
+			}
+			if campos[i].Tipo != 'D' {
+				return con, fmt.Errorf("el respaldo del filtro usa %q, que no es un campo de fecha de %s", nombre, a.Ruta)
+			}
+			filtro.Respaldo = append(filtro.Respaldo, nombre)
+			iFechas = append(iFechas, i)
 		}
 	}
 
@@ -167,9 +183,8 @@ func (r Replicador) copiar(ctx context.Context, a Archivo, previo destino.Estado
 			return con, errors.Join(fmt.Errorf("registro %d de %d: %w", leidos+1, l.Enc.Registros, err), lectura.Close())
 		}
 		leidos++
-		if iFiltro >= 0 {
-			v := dbf.Leer(campos[iFiltro], reg.Crudo)
-			if !v.Nulo && !v.Invalido && v.Fecha.Before(a.Filtro.Desde) {
+		if filtro != nil {
+			if !dentro(campos, iFechas, reg.Crudo, filtro.Desde) {
 				if _, estaba := guardados[reg.Recno]; estaba {
 					fuera = append(fuera, reg.Recno) // dejó de cumplir el filtro
 				}
@@ -208,8 +223,21 @@ func (r Replicador) copiar(ctx context.Context, a Archivo, previo destino.Estado
 	if err := lectura.Close(); err != nil {
 		return con, fmt.Errorf("cerrar: %w", err)
 	}
-	con.EnPG, con.SumaPG, err = r.Destino.Contar(ctx, a.Tabla, a.Filtro)
+	con.EnPG, con.SumaPG, err = r.Destino.Contar(ctx, a.Tabla, filtro)
 	return con, err
+}
+
+// dentro dice si la fila cumple la retención: la primera fecha válida de iFechas (en orden)
+// debe ser >= desde. Sin ninguna fecha válida, no cumple.
+func dentro(campos []dbf.Campo, iFechas []int, crudo []byte, desde time.Time) bool {
+	for _, i := range iFechas {
+		v := dbf.Leer(campos[i], crudo)
+		if v.Nulo || v.Invalido {
+			continue
+		}
+		return !v.Fecha.Before(desde)
+	}
+	return false
 }
 
 func convertir(campos []dbf.Campo, reg dbf.Registro, h int64) destino.Fila {

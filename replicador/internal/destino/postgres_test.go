@@ -53,6 +53,7 @@ func conectar(t *testing.T) (*pgxpool.Pool, string) {
 var campos = []dbftest.Campo{
 	{Nombre: "serial", Tipo: 'C', Largo: 10},
 	{Nombre: "f_emi", Tipo: 'D', Largo: 8},
+	{Nombre: "f_ret", Tipo: 'D', Largo: 8},
 	{Nombre: "nombred", Tipo: 'C', Largo: 20},
 	{Nombre: "valor", Tipo: 'N', Largo: 8, Dec: 2},
 	{Nombre: "orden", Tipo: 'C', Largo: 6}, // palabra reservada de SQL: debe ir entre comillas
@@ -73,13 +74,15 @@ func TestReplicaContraPostgres(t *testing.T) {
 		Lote:    2,
 	}
 	a := replica.Archivo{Recurso: "guias", Ruta: "guia2601.his", Tabla: "guia2601",
-		Filtro: &destino.Filtro{Campo: "f_emi", Desde: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)}}
+		Filtro: &destino.Filtro{Campo: "f_emi", Respaldo: []string{"f_grab", "f_ret"}, Desde: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)}}
 	t0 := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
 
 	escribir([]dbftest.Fila{
-		{Valores: []string{"0000000001", "20260105", "PE\xd1A", "1500.50", "OR1"}},
-		{Valores: []string{"0000000002", "20240105", "VIEJA", "1", "OR1"}}, // 2024: no sube
-		{Valores: []string{"0000000003", "52010925", "FECHA MAL", "", "OR2"}},
+		{Valores: []string{"0000000001", "20260105", "", "PE\xd1A", "1500.50", "OR1"}},
+		{Valores: []string{"0000000002", "20240105", "", "VIEJA", "1", "OR1"}},            // 2024: no sube
+		{Valores: []string{"0000000003", "52010925", "20250310", "FECHA MAL", "", "OR2"}}, // f_ret 2025: sube
+		{Valores: []string{"0000000004", "", "20170301", "SIN EMI", "", "OR3"}},           // f_ret 2017: no sube
+		{Valores: []string{"0000000005", "", "", "SIN FECHAS", "", "OR3"}},                // sin fechas: no sube
 	}, t0)
 	r, err := rep.Pasada(ctx, a)
 	if err != nil {
@@ -108,13 +111,20 @@ func TestReplicaContraPostgres(t *testing.T) {
 	// Cambia una fila y se agrega otra columna en el FoxPro
 	campos = append(campos, dbftest.Campo{Nombre: "nuevo", Tipo: 'C', Largo: 3})
 	escribir([]dbftest.Fila{
-		{Valores: []string{"0000000001", "20260105", "PEÑA", "1500.50", "OR1", "SI"}},
-		{Valores: []string{"0000000002", "20240105", "VIEJA", "1", "OR1", ""}},
-		{Valores: []string{"0000000003", "52010925", "FECHA MAL", "", "OR2", ""}},
+		{Valores: []string{"0000000001", "20260105", "", "PEÑA", "1500.50", "OR1", "SI"}},
+		{Valores: []string{"0000000002", "20240105", "", "VIEJA", "1", "OR1", ""}},
+		{Valores: []string{"0000000003", "52010925", "", "FECHA MAL", "", "OR2", ""}}, // perdió f_ret: sale
+		{Valores: []string{"0000000004", "", "20170301", "SIN EMI", "", "OR3", ""}},
+		{Valores: []string{"0000000005", "", "", "SIN FECHAS", "", "OR3", ""}},
 	}, t0.Add(time.Minute))
 	r, err = rep.Pasada(ctx, a)
-	if err != nil || !r.Conciliacion.OK() {
+	if err != nil || !r.Conciliacion.OK() || r.Conciliacion.Incluidos != 1 {
 		t.Fatalf("segunda pasada: %+v %v", r.Conciliacion, err)
+	}
+	var quedan int
+	pool.QueryRow(ctx, `SELECT count(*) FROM `+esquema+`.guia2601`).Scan(&quedan)
+	if quedan != 1 {
+		t.Fatalf("solo debe quedar la guía 1 (la 3 perdió su fecha de respaldo), quedan %d", quedan)
 	}
 
 	var marca, fallo *string
