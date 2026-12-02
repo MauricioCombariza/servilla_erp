@@ -78,6 +78,8 @@ class Settings(BaseSettings):
     # Consulta del tracking de cada guía entregada después de cargar el informe Delivered
     # (imile_tracking.py): hora de llegada a la estación y novedades. Solo lectura.
     imile_tracking_activo: bool = False
+    # ETL legacy.guiaNNNN → operacion.guias cada 10 min (etl_guias.py). En pruebas no arranca.
+    etl_guias_activo: bool = True
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

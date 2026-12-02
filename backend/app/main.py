@@ -1,5 +1,6 @@
+import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -42,21 +43,31 @@ from app.config import settings
 from app.database import engine
 from app.services.imile_automation import imile_automation
 from app.services.imile_sesion import imile_sesion
+from app.services import etl_guias
 
 # Sin configurar, Python solo muestra WARNING o más: el avance del tracking de iMile (INFO)
 # no se veía en `docker logs` y no había cómo saber si estaba corriendo (2026-11-20).
-_log_tracking = logging.getLogger("app.services.imile_tracking")
-if not _log_tracking.handlers:
-    _manejador = logging.StreamHandler()
-    _manejador.setFormatter(logging.Formatter("%(levelname)s:     %(name)s: %(message)s"))
-    _log_tracking.addHandler(_manejador)
-    _log_tracking.setLevel(logging.INFO)
-    _log_tracking.propagate = False
+# Lo mismo para el ETL de operacion.guias.
+for _nombre in ("app.services.imile_tracking", "app.services.etl_guias"):
+    _log = logging.getLogger(_nombre)
+    if not _log.handlers:
+        _manejador = logging.StreamHandler()
+        _manejador.setFormatter(logging.Formatter("%(levelname)s:     %(name)s: %(message)s"))
+        _log.addHandler(_manejador)
+        _log.setLevel(logging.INFO)
+        _log.propagate = False
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    etl = None
+    if settings.etl_guias_activo and settings.environment != "test":
+        etl = asyncio.create_task(etl_guias.ciclo(engine))
     yield
+    if etl is not None:
+        etl.cancel()
+        with suppress(asyncio.CancelledError):
+            await etl
     await imile_automation.shutdown()
     await imile_sesion.cerrar()
     await engine.dispose()
