@@ -1,0 +1,235 @@
+"""ETL legacy.guiaNNNN → operacion.guias, con datos sintéticos en dos tablas de legacy.
+
+guia9901 trae los tipos del replicador (C → text, D → date, N → numeric); guia9902 no tiene
+f_grab, trae `valor` como texto (para probar la conversión) y un campo propio del cliente.
+"""
+import importlib.util
+import json
+import pathlib
+from datetime import date
+from decimal import Decimal
+
+import pytest
+from sqlalchemy import text
+
+from app.config import settings
+from app.database import engine
+from app.services import etl_guias
+
+pytestmark = pytest.mark.skipif(settings.environment != "test", reason="borra tablas: solo en bases de prueba")
+
+_EXTRA = "_recno integer PRIMARY KEY, _hash bigint NOT NULL, _borrado boolean NOT NULL, _crudo jsonb, " \
+         "_visto_en timestamptz NOT NULL DEFAULT now()"
+_TABLAS = {
+    "guia9901": "serial text, f_emi date, f_grab date, f_ret date, orden text, nombred text, "
+                "valor numeric, entidad numeric, contenido text",
+    "guia9902": "serial text, f_emi date, f_ret date, orden text, nombred text, valor text, nom_bcs text",
+}
+
+
+async def _sql(q: str, **p):
+    async with engine.begin() as c:
+        return await c.execute(text(q), p)
+
+
+@pytest.fixture(autouse=True)
+async def limpio():
+    async def limpiar():
+        for t in _TABLAS:
+            await _sql(f"DROP TABLE IF EXISTS legacy.{t}")
+        await _sql("TRUNCATE operacion.guias, operacion.guias_conflictos, operacion._etl")
+        await _sql("DELETE FROM legacy._archivos WHERE tabla LIKE 'guia99%'")
+    await limpiar()
+    for t, cols in _TABLAS.items():
+        await _sql(f"CREATE TABLE legacy.{t} ({_EXTRA}, {cols})")
+    yield
+    await limpiar()
+
+
+async def fila(tabla: str, recno: int, serial: str | None, f_emi: date | None, *, f_ret: date | None = None,
+               borrado: bool = False, orden: str = "OR1", **otros):
+    """Escribe una fila como lo haría el replicador (hash nuevo, _visto_en ahora) y marca el archivo."""
+    valores = {"serial": serial, "f_emi": f_emi, "f_ret": f_ret, "orden": orden, **otros}
+    h = hash(json.dumps({k: str(v) for k, v in valores.items()} | {"b": borrado}, sort_keys=True)) % (2**62)
+    cols = ", ".join(valores)
+    marcas = ", ".join(f":{k}" for k in valores)
+    sets = ", ".join(f"{k} = EXCLUDED.{k}" for k in valores)
+    await _sql(f"""INSERT INTO legacy.{tabla} (_recno, _hash, _borrado, _visto_en, {cols})
+                   VALUES (:recno, :h, :b, clock_timestamp(), {marcas})
+                   ON CONFLICT (_recno) DO UPDATE SET _hash = EXCLUDED._hash, _borrado = EXCLUDED._borrado,
+                     _visto_en = EXCLUDED._visto_en, {sets}""",
+               recno=recno, h=h, b=borrado, **valores)
+    await tocar(tabla)
+
+
+async def tocar(tabla: str):
+    """Como al final de una pasada buena del replicador."""
+    await _sql("""INSERT INTO legacy._archivos (tabla, recurso, ruta, marca, registros, ultima_pasada, ultima_buena)
+                  VALUES (:t, 'guias', :ruta, 'm', 0, clock_timestamp(), clock_timestamp())
+                  ON CONFLICT (tabla) DO UPDATE SET ultima_buena = clock_timestamp()""", t=tabla, ruta=tabla + ".his")
+
+
+async def correr(completa: bool = False) -> etl_guias.Resultado:
+    r = await etl_guias.correr(engine, completa=completa)
+    assert not r.omitida
+    return r
+
+
+async def guias() -> dict[str, dict]:
+    filas = await _sql("SELECT * FROM operacion.guias")
+    return {f.serial: dict(f._mapping) for f in filas}
+
+
+async def conflictos() -> list[tuple]:
+    filas = await _sql("SELECT motivo, serial, tabla_legacy, recno_legacy, gana FROM operacion.guias_conflictos "
+                       "ORDER BY motivo, serial, tabla_legacy, recno_legacy")
+    return [tuple(f) for f in filas]
+
+
+A25, B25, C26 = date(2025, 3, 1), date(2025, 5, 1), date(2026, 1, 10)
+
+
+async def test_fila_nueva_y_tipos():
+    await fila("guia9901", 1, "S1", A25, nombred="PEÑA", valor=Decimal("1500.5"), entidad=Decimal(8853), contenido="DOCS")
+    await fila("guia9902", 1, "S2", C26, valor="12.30", nom_bcs="JUAN")
+    r = await correr()
+    assert r.escritas == 2 and r.tablas == ["guia9901", "guia9902"]
+    g = await guias()
+    assert g["S1"]["nombred"] == "PEÑA" and g["S1"]["f_emi"] == A25 and float(g["S1"]["valor"]) == 1500.5
+    assert g["S1"]["entidad"] == "8853"  # numeric en legacy → text en operacion
+    assert g["S1"]["datos_cliente"] == {"contenido": "DOCS"}
+    assert float(g["S2"]["valor"]) == 12.3  # text en legacy → numeric
+    assert g["S2"]["datos_cliente"] == {"nom_bcs": "JUAN"}
+    assert (g["S1"]["tabla_legacy"], g["S1"]["recno_legacy"]) == ("guia9901", 1)
+
+
+async def test_fila_actualizada_conserva_id():
+    await fila("guia9901", 1, "S1", A25, orden="OR1")
+    await correr()
+    antes = (await guias())["S1"]
+    await fila("guia9901", 1, "S1", A25, orden="OR9")
+    r = await correr()
+    despues = (await guias())["S1"]
+    assert r.escritas == 1 and despues["orden"] == "OR9" and despues["id"] == antes["id"]
+
+
+async def test_fila_borrada_en_el_dbf_sale():
+    await fila("guia9901", 1, "S1", A25)
+    await fila("guia9901", 2, "S2", A25)
+    await correr()
+    await fila("guia9901", 1, "S1", A25, borrado=True)
+    r = await correr()
+    assert r.borradas == 1 and set(await guias()) == {"S2"}
+
+
+async def test_fila_que_desaparece_de_legacy_sale():
+    await fila("guia9901", 1, "S1", A25)
+    await fila("guia9901", 2, "S2", A25)
+    await correr()
+    await _sql("DELETE FROM legacy.guia9901 WHERE _recno = 2")  # recorte, PACK o retención
+    await tocar("guia9901")
+    await correr()
+    assert set(await guias()) == {"S1"}
+
+
+async def test_serial_repetido_entre_archivos():
+    await fila("guia9901", 7, "S1", A25, orden="VIEJA")
+    await fila("guia9902", 3, "S1", B25, orden="NUEVA")
+    await correr()
+    assert (await guias())["S1"]["orden"] == "NUEVA"  # gana el f_emi más reciente
+    assert await conflictos() == [("repetido", "S1", "guia9901", 7, False), ("repetido", "S1", "guia9902", 3, True)]
+    # Se borra la ganadora: vuelve la otra versión aunque su tabla no cambió (sale de guias_conflictos)
+    await fila("guia9902", 3, "S1", B25, orden="NUEVA", borrado=True)
+    r = await correr()
+    assert r.tablas == ["guia9902"]
+    g = await guias()
+    assert g["S1"]["orden"] == "VIEJA" and g["S1"]["tabla_legacy"] == "guia9901"
+    assert await conflictos() == []  # queda una sola versión
+
+
+async def test_empate_de_fecha_gana_el_recno_mayor():
+    await fila("guia9901", 4, "S1", A25, orden="R4")
+    await fila("guia9901", 9, "S1", A25, orden="R9")
+    await correr()
+    assert (await guias())["S1"]["orden"] == "R9"
+    assert [c[4] for c in await conflictos()] == [False, True]
+
+
+async def test_sin_serial_solo_va_a_conflictos():
+    await fila("guia9901", 1, None, A25)
+    await fila("guia9901", 2, "S2", A25)
+    await correr()
+    assert set(await guias()) == {"S2"}
+    assert await conflictos() == [("sin_serial", None, "guia9901", 1, False)]
+    # Le ponen serial: sale de conflictos y entra a guias
+    await fila("guia9901", 1, "S1", A25)
+    await correr()
+    assert set(await guias()) == {"S1", "S2"} and await conflictos() == []
+
+
+async def test_retencion():
+    await fila("guia9901", 1, "S1", None, f_ret=date(2017, 5, 2))  # sin f_emi, f_ret de 2017
+    await fila("guia9901", 2, "S2", None, f_ret=B25)  # sin f_emi, f_ret de 2025
+    await fila("guia9901", 3, "S3", date(2024, 12, 31))
+    await fila("guia9901", 4, "S4", None)  # sin ninguna fecha
+    await correr()
+    assert set(await guias()) == {"S2"}
+    # Una que deja de cumplir sale
+    await fila("guia9901", 2, "S2", None, f_ret=date(2024, 1, 1))
+    await correr()
+    assert await guias() == {}
+
+
+async def test_cambio_de_serial_quita_el_viejo():
+    await fila("guia9901", 1, "S1", A25)
+    await correr()
+    await fila("guia9901", 1, "S1X", A25)
+    await correr()
+    assert set(await guias()) == {"S1X"}
+
+
+async def test_segunda_corrida_sin_cambios_no_toca_nada():
+    await fila("guia9901", 1, "S1", A25)
+    await fila("guia9902", 1, "S1", B25)
+    await fila("guia9902", 2, None, B25)
+    await correr()
+    antes = (await guias(), await conflictos())
+    r = await correr()
+    assert r.tablas == [] and r.escritas == 0 and r.borradas == 0
+    # La completa recalcula todo y llega a lo mismo sin escribir
+    r = await correr(completa=True)
+    assert r.tablas == ["guia9901", "guia9902"] and r.escritas == 0 and r.borradas == 0
+    assert (await guias(), await conflictos()) == antes
+
+
+async def test_incremental_igual_a_completa():
+    """Después de varios cambios incrementales, una corrida completa no encuentra nada que corregir."""
+    await fila("guia9901", 1, "S1", A25)
+    await fila("guia9901", 2, "S2", A25)
+    await fila("guia9902", 1, "S2", B25)
+    await correr()
+    await fila("guia9902", 1, "S2", date(2025, 1, 2))  # pierde contra la de 9901
+    await fila("guia9901", 3, None, C26)
+    await fila("guia9901", 1, "S1", A25, borrado=True)
+    await correr()
+    antes = (await guias(), await conflictos())
+    r = await correr(completa=True)
+    assert r.escritas == 0 and r.borradas == 0
+    assert (await guias(), await conflictos()) == antes
+    assert antes[0]["S2"]["tabla_legacy"] == "guia9901"
+
+
+def test_columnas_iguales_a_la_migracion():
+    ruta = pathlib.Path(__file__).parents[1] / "app/migrations/versions/066_operacion_guias.py"
+    spec = importlib.util.spec_from_file_location("m066", ruta)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    en_migracion = [n for n, _ in m._NUCLEO + m._ADMINISTRATIVA + m._ESCANEO]
+    assert en_migracion == list(etl_guias.COLUMNAS)
+
+
+def test_espera_hasta_el_proximo_turno():
+    from datetime import datetime
+    assert etl_guias._espera(datetime(2026, 12, 2, 10, 3, 30, tzinfo=etl_guias.ZONA)) == 90
+    assert etl_guias._espera(datetime(2026, 12, 2, 10, 5, 0, tzinfo=etl_guias.ZONA)) == 600
+    assert etl_guias._espera(datetime(2026, 12, 2, 10, 59, 0, tzinfo=etl_guias.ZONA)) == 360
