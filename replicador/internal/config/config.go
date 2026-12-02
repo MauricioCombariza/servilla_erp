@@ -41,8 +41,9 @@ type Archivo struct {
 	Ruta    string `json:"ruta"`
 	Tabla   string `json:"tabla"`
 	Desde   *struct {
-		Campo string `json:"campo"`
-		Fecha string `json:"fecha"`
+		Campo    string   `json:"campo"`
+		Respaldo []string `json:"respaldo"` // fechas de respaldo si Campo está vacío (en orden)
+		Fecha    string   `json:"fecha"`
 	} `json:"desde"`
 }
 
@@ -109,7 +110,7 @@ func (c Config) LosArchivos() []replica.Archivo {
 		r := replica.Archivo{Recurso: a.Recurso, Ruta: a.Ruta, Tabla: a.Tabla}
 		if a.Desde != nil {
 			d, _ := time.Parse("2006-01-02", a.Desde.Fecha)
-			r.Filtro = &destino.Filtro{Campo: a.Desde.Campo, Desde: d}
+			r.Filtro = &destino.Filtro{Campo: a.Desde.Campo, Respaldo: a.Desde.Respaldo, Desde: d}
 		}
 		out = append(out, r)
 	}

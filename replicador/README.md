@@ -14,7 +14,7 @@ SCO (Samba SMB1, 139) ──► replicador (equipo Linux en la LAN) ──WireGu
 | 2 | `smbclient get` a una FIFO: lo lee en streaming, sin escribirlo en disco |
 | 3 | Por registro, hash FNV-64 de los bytes crudos; solo los que cambiaron van a Postgres (`COPY` + upsert) |
 | 4 | Si el archivo quedó más corto (PACK en el FoxPro), recarga la tabla completa |
-| 5 | Filtro opcional por fecha (`f_emi >= 2025-01-01`): lo anterior no sale de la oficina |
+| 5 | Filtro opcional por fecha: la primera fecha válida entre `campo` y `respaldo` (p. ej. `f_emi`, luego `f_grab`, `f_ret`) debe ser `>= 2025-01-01`; sin ninguna fecha válida la fila tampoco sube. Lo anterior no sale de la oficina |
 | 6 | Concilia y guarda el resultado en `legacy._conciliacion`; el estado en `legacy._archivos` |
 
 - Una tabla por archivo (`legacy.guia2601`, `legacy.lote_apl`…), creada sola con los campos del DBF más `_recno`, `_hash`, `_borrado`, `_crudo` (valores imposibles, como fechas del año 9620) y `_visto_en`.

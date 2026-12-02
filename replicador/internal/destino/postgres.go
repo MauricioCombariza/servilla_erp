@@ -51,10 +51,19 @@ func (c Conciliacion) OK() bool {
 	return c.Incluidos == c.EnPG && c.SumaDBF.Cmp(c.SumaPG) == 0
 }
 
-// Filtro de fecha: solo filas con Campo >= Desde (o sin fecha válida, que no se pueden juzgar).
+// Filtro de fecha (retención): la fecha que decide es la primera válida entre Campo y los
+// de Respaldo, en ese orden; la fila entra solo si esa fecha es >= Desde. Si ninguna es
+// válida, la fila no entra: no se sabe si es de un año que no debe salir de la oficina
+// (2026-12-01: 36 guías de 2017 con f_emi vacía se habían colado en guia8851).
 type Filtro struct {
-	Campo string
-	Desde time.Time
+	Campo    string
+	Respaldo []string
+	Desde    time.Time
+}
+
+// Campos devuelve Campo seguido de los de Respaldo.
+func (f Filtro) Campos() []string {
+	return append([]string{f.Campo}, f.Respaldo...)
 }
 
 type Postgres struct {
@@ -92,11 +101,33 @@ func (p Postgres) AsegurarTabla(ctx context.Context, tabla string, campos []dbf.
 	if _, err := p.Pool.Exec(ctx, fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (%s)", p.id(tabla), strings.Join(cols, ", "))); err != nil {
 		return fmt.Errorf("crear %s: %w", tabla, err)
 	}
+	// Columnas nuevas del DBF: se consultan las que hay y se agregan las que falten en un
+	// solo ALTER. Antes era un ALTER por campo: 83 viajes de ~0,4 s por el túnel en cada
+	// archivo (~35 s), y cada uno con bloqueo exclusivo de la tabla.
+	rows, err := p.Pool.Query(ctx, `SELECT column_name FROM information_schema.columns
+		WHERE table_schema = $1 AND table_name = $2`, p.Esquema, tabla)
+	if err != nil {
+		return fmt.Errorf("columnas de %s: %w", tabla, err)
+	}
+	hay, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("columnas de %s: %w", tabla, err)
+	}
+	existe := make(map[string]bool, len(hay))
+	for _, n := range hay {
+		existe[n] = true
+	}
+	var nuevas []string
 	for _, c := range campos {
-		q := fmt.Sprintf("ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s", p.id(tabla), pgx.Identifier{c.Nombre}.Sanitize(), tipoPG(c))
-		if _, err := p.Pool.Exec(ctx, q); err != nil {
-			return fmt.Errorf("columna %s.%s: %w", tabla, c.Nombre, err)
+		if !existe[c.Nombre] {
+			nuevas = append(nuevas, "ADD COLUMN IF NOT EXISTS "+pgx.Identifier{c.Nombre}.Sanitize()+" "+tipoPG(c))
 		}
+	}
+	if len(nuevas) == 0 {
+		return nil
+	}
+	if _, err := p.Pool.Exec(ctx, fmt.Sprintf("ALTER TABLE %s %s", p.id(tabla), strings.Join(nuevas, ", "))); err != nil {
+		return fmt.Errorf("columnas nuevas de %s: %w", tabla, err)
 	}
 	return nil
 }
@@ -209,8 +240,17 @@ func (p Postgres) Contar(ctx context.Context, tabla string, f *Filtro) (int64, *
 	q := fmt.Sprintf("SELECT count(*), coalesce(sum(_hash::numeric), 0)::text FROM %s", p.id(tabla))
 	var args []any
 	if f != nil {
-		col := pgx.Identifier{f.Campo}.Sanitize()
-		q += fmt.Sprintf(" WHERE %s >= $1 OR %s IS NULL", col, col)
+		// Las fechas vacías o inválidas del DBF quedan en NULL (ver Valor): COALESCE toma la
+		// misma fecha que el replicador, y si todas son NULL la fila no cuenta, igual que allá.
+		cols := make([]string, 0, len(f.Respaldo)+1)
+		for _, c := range f.Campos() {
+			cols = append(cols, pgx.Identifier{c}.Sanitize())
+		}
+		fecha := cols[0]
+		if len(cols) > 1 {
+			fecha = "COALESCE(" + strings.Join(cols, ", ") + ")"
+		}
+		q += fmt.Sprintf(" WHERE %s >= $1", fecha)
 		args = append(args, f.Desde)
 	}
 	var n int64
@@ -227,8 +267,10 @@ func (p Postgres) Contar(ctx context.Context, tabla string, f *Filtro) (int64, *
 
 // GuardarEstado deja la marca y el resultado de la pasada (error vacío = bien).
 func (p Postgres) GuardarEstado(ctx context.Context, tabla, recurso, ruta, marca string, registros int64, fallo string) error {
-	q := fmt.Sprintf(`INSERT INTO %s (tabla, recurso, ruta, marca, registros, ultima_pasada, ultimo_error)
-		VALUES ($1, $2, $3, $4, $5, now(), NULLIF($6, ''))
+	// ultima_buena también en el INSERT: la primera pasada buena de un archivo no pasa por el
+	// ON CONFLICT y quedaba en NULL (2026-12-01: 28 de 29 tablas en la carga inicial).
+	q := fmt.Sprintf(`INSERT INTO %s (tabla, recurso, ruta, marca, registros, ultima_pasada, ultimo_error, ultima_buena)
+		VALUES ($1, $2, $3, $4, $5, now(), NULLIF($6, ''), CASE WHEN $6 = '' THEN now() END)
 		ON CONFLICT (tabla) DO UPDATE SET recurso = EXCLUDED.recurso, ruta = EXCLUDED.ruta,
 		  marca = CASE WHEN EXCLUDED.ultimo_error IS NULL THEN EXCLUDED.marca ELSE %s.marca END,
 		  registros = CASE WHEN EXCLUDED.ultimo_error IS NULL THEN EXCLUDED.registros ELSE %s.registros END,

@@ -22,7 +22,7 @@ import (
 type fila struct {
 	hash    int64
 	borrado bool
-	fecha   *time.Time
+	fechas  map[string]time.Time // fechas válidas, por campo
 	valores []any
 }
 
@@ -33,13 +33,13 @@ type memoria struct {
 	conciliados []destino.Conciliacion
 	aplicadas   int // filas mandadas en total
 	vaciados    int
-	iFecha      int  // posición del campo de fecha del filtro
-	perder      bool // simula que Postgres no guarda una fila (para el descuadre)
+	iFechas     map[string]int // posición de cada campo de fecha
+	perder      bool           // simula que Postgres no guarda una fila (para el descuadre)
 }
 
 func nuevaMemoria() *memoria {
 	return &memoria{tablas: map[string]map[uint32]fila{}, estado: map[string]destino.Estado{},
-		errores: map[string]string{}, iFecha: 1}
+		errores: map[string]string{}, iFechas: map[string]int{"f_emi": 1, "f_ret": 2}}
 }
 
 func (m *memoria) AsegurarTabla(_ context.Context, t string, _ []dbf.Campo) error {
@@ -48,7 +48,9 @@ func (m *memoria) AsegurarTabla(_ context.Context, t string, _ []dbf.Campo) erro
 	}
 	return nil
 }
-func (m *memoria) Estado(_ context.Context, t string) (destino.Estado, error) { return m.estado[t], nil }
+func (m *memoria) Estado(_ context.Context, t string) (destino.Estado, error) {
+	return m.estado[t], nil
+}
 func (m *memoria) Hashes(_ context.Context, t string) (map[uint32]int64, error) {
 	h := map[uint32]int64{}
 	for r, f := range m.tablas[t] {
@@ -61,12 +63,13 @@ func (m *memoria) Aplicar(_ context.Context, t string, _ []dbf.Campo, filas []de
 		if m.perder && i == 0 {
 			continue
 		}
-		var fecha *time.Time
-		if d, ok := f.Valores[m.iFecha].(pgtype.Date); ok && d.Valid {
-			tt := d.Time
-			fecha = &tt
+		fechas := map[string]time.Time{}
+		for nombre, i := range m.iFechas {
+			if d, ok := f.Valores[i].(pgtype.Date); ok && d.Valid {
+				fechas[nombre] = d.Time
+			}
 		}
-		m.tablas[t][f.Recno] = fila{hash: f.Hash, borrado: f.Borrado, fecha: fecha, valores: f.Valores}
+		m.tablas[t][f.Recno] = fila{hash: f.Hash, borrado: f.Borrado, fechas: fechas, valores: f.Valores}
 		m.aplicadas++
 	}
 	return nil
@@ -94,7 +97,7 @@ func (m *memoria) Contar(_ context.Context, t string, f *destino.Filtro) (int64,
 	var n int64
 	s := new(big.Int)
 	for _, fl := range m.tablas[t] {
-		if f != nil && fl.fecha != nil && fl.fecha.Before(f.Desde) {
+		if f != nil && !cumple(fl, f) {
 			continue
 		}
 		n++
@@ -102,6 +105,17 @@ func (m *memoria) Contar(_ context.Context, t string, f *destino.Filtro) (int64,
 	}
 	return n, s, nil
 }
+
+// cumple hace lo mismo que el WHERE COALESCE(...) >= Desde de Postgres.
+func cumple(fl fila, f *destino.Filtro) bool {
+	for _, c := range f.Campos() {
+		if d, ok := fl.fechas[c]; ok {
+			return !d.Before(f.Desde)
+		}
+	}
+	return false
+}
+
 func (m *memoria) GuardarEstado(_ context.Context, t, _, _, marca string, reg int64, fallo string) error {
 	m.errores[t] = fallo
 	if fallo == "" {
@@ -117,6 +131,7 @@ func (m *memoria) GuardarConciliacion(_ context.Context, c destino.Conciliacion)
 var campos = []dbftest.Campo{
 	{Nombre: "serial", Tipo: 'C', Largo: 10},
 	{Nombre: "f_emi", Tipo: 'D', Largo: 8},
+	{Nombre: "f_ret", Tipo: 'D', Largo: 8},
 	{Nombre: "motivo", Tipo: 'C', Largo: 10},
 }
 
@@ -133,7 +148,8 @@ func nuevo(t *testing.T, filtro bool) *entorno {
 	mem := nuevaMemoria()
 	a := replica.Archivo{Recurso: "guias", Ruta: "guia2601.his", Tabla: "guia2601"}
 	if filtro {
-		a.Filtro = &destino.Filtro{Campo: "f_emi", Desde: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)}
+		a.Filtro = &destino.Filtro{Campo: "f_emi", Respaldo: []string{"f_grab", "f_ret"},
+			Desde: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)} // f_grab no está en el DBF: se ignora
 	}
 	return &entorno{dir: dir, mem: mem, arch: a, t: t, rep: replica.Replicador{
 		Fuente: fuente.Local{Carpetas: map[string]string{"guias": dir}}, Destino: mem, Lote: 2}}
@@ -158,7 +174,12 @@ func (e *entorno) pasada() replica.Resultado {
 }
 
 func f(serial, fecha, motivo string) dbftest.Fila {
-	return dbftest.Fila{Valores: []string{serial, fecha, motivo}}
+	return dbftest.Fila{Valores: []string{serial, fecha, "", motivo}}
+}
+
+// r: fila con f_emi y f_ret.
+func r(serial, emi, ret string) dbftest.Fila {
+	return dbftest.Fila{Valores: []string{serial, emi, ret, ""}}
 }
 
 var t0 = time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
@@ -200,23 +221,53 @@ func TestSoloMandaLoQueCambia(t *testing.T) {
 
 func TestFiltroDeFecha(t *testing.T) {
 	e := nuevo(t, true)
-	e.escribir([]dbftest.Fila{f("1", "20240105", ""), f("2", "20250106", ""), f("3", "", ""), f("4", "96201201", "")}, t0)
-	r := e.pasada()
-	// 2024 queda fuera; sin fecha y fecha inválida entran (no se pueden juzgar)
-	if r.Conciliacion.Incluidos != 3 || len(e.mem.tablas["guia2601"]) != 3 || !r.Conciliacion.OK() {
-		t.Fatalf("filtro: %+v", r.Conciliacion)
+	e.escribir([]dbftest.Fila{
+		r("1", "20240105", ""),         // 2024: fuera
+		r("2", "20250106", "20170301"), // f_emi manda aunque f_ret sea vieja: dentro
+		r("3", "", "20170301"),         // sin f_emi, f_ret de 2017: fuera (el caso de guia8851)
+		r("4", "", "20250310"),         // sin f_emi, f_ret de 2025: dentro
+		r("5", "", ""),                 // sin ninguna fecha: fuera
+		r("6", "96201201", "20250310"), // f_emi inválida, f_ret de 2025: dentro
+		r("7", "96201201", ""),         // inválida y nada más: fuera
+	}, t0)
+	res := e.pasada()
+	tabla := e.mem.tablas["guia2601"]
+	if res.Conciliacion.Incluidos != 3 || len(tabla) != 3 || !res.Conciliacion.OK() {
+		t.Fatalf("filtro: %+v, en memoria %d", res.Conciliacion, len(tabla))
 	}
-	if _, esta := e.mem.tablas["guia2601"][1]; esta {
-		t.Fatal("la guía de 2024 no debe salir de la oficina")
+	for _, recno := range []uint32{2, 4, 6} {
+		if _, esta := tabla[recno]; !esta {
+			t.Fatalf("la guía %d debe subir", recno)
+		}
 	}
-	if fl := e.mem.tablas["guia2601"][2]; fl.fecha == nil || fl.fecha.Year() != 2025 {
+	if fl := tabla[2]; fl.fechas["f_emi"].Year() != 2025 {
 		t.Fatalf("la fecha debe llegar tipada: %+v", fl)
 	}
-	// La guía 2 cambia su fecha a 2024: deja de cumplir y se borra de Postgres
-	e.escribir([]dbftest.Fila{f("1", "20240105", ""), f("2", "20241231", ""), f("3", "", ""), f("4", "96201201", "")}, t0.Add(time.Minute))
-	r = e.pasada()
-	if _, esta := e.mem.tablas["guia2601"][2]; esta || !r.Conciliacion.OK() {
-		t.Fatalf("la guía que pasó a 2024 debe salir: %+v", r.Conciliacion)
+	// La guía 2 pasa a 2024 y a la 4 le borran f_ret: dejan de cumplir y salen de Postgres
+	e.escribir([]dbftest.Fila{
+		r("1", "20240105", ""),
+		r("2", "20241231", "20170301"),
+		r("3", "", "20170301"),
+		r("4", "", ""),
+		r("5", "", ""),
+		r("6", "96201201", "20250310"),
+		r("7", "96201201", ""),
+	}, t0.Add(time.Minute))
+	res = e.pasada()
+	if len(tabla) != 1 || !res.Conciliacion.OK() {
+		t.Fatalf("las guías 2 y 4 deben salir: %+v, quedan %d", res.Conciliacion, len(tabla))
+	}
+	if _, esta := tabla[6]; !esta {
+		t.Fatal("la guía 6 debe seguir")
+	}
+}
+
+func TestFiltroRespaldoQueNoEsFecha(t *testing.T) {
+	e := nuevo(t, true)
+	e.arch.Filtro.Respaldo = []string{"motivo"}
+	e.escribir([]dbftest.Fila{f("1", "20260105", "")}, t0)
+	if _, err := e.rep.Pasada(context.Background(), e.arch); err == nil {
+		t.Fatal("un respaldo que no es campo de fecha debe fallar")
 	}
 }
 
