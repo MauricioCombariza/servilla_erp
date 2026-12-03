@@ -51,8 +51,9 @@ async def _recalcular_costos_ordenes(db: AsyncSession, orden_ids: set[int]) -> N
         """), {"alist": costo_alist, "peg": row.peg, "transp": row.transp, "oid": oid})
 
 
-# Con menos de estas horas en el día no se paga subsidio de transporte (decisión 2026-11-05)
-HORAS_MINIMAS_SUBSIDIO = 2
+# Con menos de estas horas en el día no se paga subsidio de transporte
+# (decisión 2026-11-05 con 2 h; subido a 3 h el 2026-12-03)
+HORAS_MINIMAS_SUBSIDIO = 3
 
 
 async def _upsert_subsidio_transporte(db: AsyncSession, personal_id: int, fecha) -> None:
@@ -62,7 +63,7 @@ async def _upsert_subsidio_transporte(db: AsyncSession, personal_id: int, fecha)
     """), {"pid": personal_id, "fecha": fecha})
     horas = float(res.scalar())
     if horas < HORAS_MINIMAS_SUBSIDIO:
-        # También al editar o borrar horas: si el día baja de 2 h, se quita el subsidio
+        # También al editar o borrar horas: si el día baja del mínimo, se quita el subsidio
         # que ya tenía (si todavía no se liquidó).
         await db.execute(text("""
             DELETE FROM subsidio_transporte
