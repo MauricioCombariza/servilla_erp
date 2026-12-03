@@ -14,7 +14,10 @@ from sqlalchemy import text
 
 from app.config import settings
 from app.database import engine
-from app.services import etl_guias
+from app.services import cifrado_s6, etl_guias
+
+# Llaves solo de prueba (S6): las reales viven en /run/secrets del VPS
+LLAVES = cifrado_s6.Llaves(cifrado="prueba-cifrado-" + "c" * 40, indice="prueba-indice-" + "i" * 40)
 
 pytestmark = pytest.mark.skipif(settings.environment != "test", reason="borra tablas: solo en bases de prueba")
 
@@ -70,7 +73,7 @@ async def tocar(tabla: str):
 
 
 async def correr(completa: bool = False) -> etl_guias.Resultado:
-    r = await etl_guias.correr(engine, completa=completa)
+    r = await etl_guias.correr(engine, completa=completa, llaves=LLAVES)
     assert not r.omitida
     return r
 
@@ -78,6 +81,11 @@ async def correr(completa: bool = False) -> etl_guias.Resultado:
 async def guias() -> dict[str, dict]:
     filas = await _sql("SELECT * FROM operacion.guias")
     return {f.serial: dict(f._mapping) for f in filas}
+
+
+async def descifrado(serial: str) -> dict:
+    async with engine.connect() as c:
+        return await cifrado_s6.descifrar_guia(c, LLAVES, serial)
 
 
 async def conflictos() -> list[tuple]:
@@ -95,11 +103,14 @@ async def test_fila_nueva_y_tipos():
     r = await correr()
     assert r.escritas == 2 and r.tablas == ["guia9901", "guia9902"]
     g = await guias()
-    assert g["S1"]["nombred"] == "PEÑA" and g["S1"]["f_emi"] == A25 and float(g["S1"]["valor"]) == 1500.5
+    assert (await descifrado("S1"))["nombred"] == "PEÑA"
+    assert g["S1"]["nombred"] is None  # en claro no queda nada (S6)
+    assert g["S1"]["f_emi"] == A25 and float(g["S1"]["valor"]) == 1500.5
     assert g["S1"]["entidad"] == "8853"  # numeric en legacy → text en operacion
     assert g["S1"]["datos_cliente"] == {"contenido": "DOCS"}
     assert float(g["S2"]["valor"]) == 12.3  # text en legacy → numeric
-    assert g["S2"]["datos_cliente"] == {"nom_bcs": "JUAN"}
+    assert list(g["S2"]["datos_cliente"]) == ["nom_bcs_c"]  # cifrado, en base64
+    assert (await descifrado("S2"))["nom_bcs"] == "JUAN"
     assert (g["S1"]["tabla_legacy"], g["S1"]["recno_legacy"]) == ("guia9901", 1)
 
 
@@ -226,6 +237,15 @@ def test_columnas_iguales_a_la_migracion():
     spec.loader.exec_module(m)
     en_migracion = [n for n, _ in m._NUCLEO + m._ADMINISTRATIVA + m._ESCANEO]
     assert en_migracion == list(etl_guias.COLUMNAS)
+
+
+def test_cifradas_iguales_a_la_migracion_067():
+    ruta = pathlib.Path(__file__).parents[1] / "app/migrations/versions/067_s6_cifrado_guias.py"
+    spec = importlib.util.spec_from_file_location("m067", ruta)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    assert m._CIFRADAS == list(cifrado_s6.CIFRADAS) and m._INDICES == list(cifrado_s6.INDICES)
+    assert set(cifrado_s6.CIFRADAS) <= set(etl_guias.COLUMNAS)
 
 
 def test_espera_hasta_el_proximo_turno():

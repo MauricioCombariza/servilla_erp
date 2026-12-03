@@ -68,6 +68,11 @@ services:
       # Sesión de iMile (app/services/imile_sesion.py): sobrevive a reinicios del
       # contenedor, así no hay que volver a iniciar sesión (~30 s) cada vez
       - imile_secrets:/app/.secrets
+    # S6: llaves del cifrado de campos personales (app/services/cifrado_s6.py), en
+    # /run/secrets/s6_llave y /run/secrets/s6_indice. Nunca en el .env.
+    secrets:
+      - s6_llave
+      - s6_indice
     depends_on:
       postgres:
         condition: service_healthy
@@ -141,3 +146,12 @@ services:
 volumes:
   pg_data:
   imile_secrets:
+
+# S6 (docs/diseno_ola1_replicador.md §7.3): archivos del VPS en /root/servilla_llaves (carpeta 700
+# de root). Cada llave es de 10001:10001 con modo 400, el usuario `servilla` del backend: sin
+# Swarm, Docker las monta con los permisos del archivo. Copia en el gestor de claves de la empresa.
+secrets:
+  s6_llave:
+    file: ${S6_LLAVES_DIR:-/root/servilla_llaves}/s6.llave
+  s6_indice:
+    file: ${S6_LLAVES_DIR:-/root/servilla_llaves}/s6_indice.llave
