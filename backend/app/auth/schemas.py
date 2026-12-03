@@ -40,6 +40,13 @@ class MfaCodigoRequest(BaseModel):
     codigo: str = Field(max_length=20)
 
 
+class MfaQrNuevoRequest(BaseModel):
+    """Cambio de celular: basta el token del paso de la clave. `codigo` se ignora
+    (lo mandan los navegadores con el frontend viejo en caché)."""
+    mfa_token: str
+    codigo: str | None = Field(None, max_length=20)
+
+
 class MfaConfiguracion(BaseModel):
     secreto: str
     uri: str

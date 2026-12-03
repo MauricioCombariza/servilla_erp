@@ -42,8 +42,8 @@ export const authApi = {
   mfaVerificar: (mfa_token: string, codigo: string) =>
     axios.post<LoginResponse>("/api/auth/mfa/verificar", { mfa_token, codigo }),
   /** Cambio de celular: con el código actual (o uno de respaldo) entrega un QR nuevo */
-  mfaReconfigurar: (mfa_token: string, codigo: string) =>
-    axios.post<MfaQrNuevo>("/api/auth/mfa/reconfigurar", { mfa_token, codigo }),
+  mfaReconfigurar: (mfa_token: string) =>
+    axios.post<MfaQrNuevo>("/api/auth/mfa/reconfigurar", { mfa_token }),
   mfaReactivar: (mfa_token: string, codigo: string) =>
     axios.post<LoginResponse>("/api/auth/mfa/reactivar", { mfa_token, codigo }),
   cambiarClave: (clave_actual: string, clave_nueva: string) =>

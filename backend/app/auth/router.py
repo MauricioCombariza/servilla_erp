@@ -22,6 +22,7 @@ from app.auth.schemas import (
     MfaCodigoRequest,
     MfaConfiguracion,
     MfaPendiente,
+    MfaQrNuevoRequest,
     MfaReconfiguracion,
     MfaTokenRequest,
     RefreshRequest,
@@ -251,23 +252,22 @@ async def mfa_verificar(body: MfaCodigoRequest, request: Request, db: AsyncSessi
 
 
 @router.post("/mfa/reconfigurar", response_model=MfaReconfiguracion)
-async def mfa_reconfigurar(body: MfaCodigoRequest, request: Request, db: AsyncSession = Depends(get_db)):
-    """Cambio de celular: con el código actual (o uno de respaldo) entrega un QR nuevo.
+async def mfa_reconfigurar(body: MfaQrNuevoRequest, request: Request, db: AsyncSession = Depends(get_db)):
+    """Cambio de celular (o app borrada): con solo usuario y clave entrega un QR nuevo.
 
-    El secreto nuevo viaja cifrado en el token y solo reemplaza al viejo cuando la
-    persona confirma el primer código (mfa/reactivar): si no termina, el celular viejo
-    sigue sirviendo.
+    No pide el código del celular viejo: quien cambió de celular no lo tiene. El
+    secreto nuevo viaja cifrado en el token y solo reemplaza al viejo cuando la
+    persona confirma el primer código (mfa/reactivar), que además cierra las demás
+    sesiones; si no termina, el celular viejo sigue sirviendo.
     """
     user, _ = await _usuario_mfa(db, body.mfa_token, "verificar")
     ip = sesiones.ip_de(request)
     await _rechazar_si_bloqueada(db, user, ip)
-    if not await _segundo_factor_ok(db, user, body.codigo, ip):
-        await _fallo(db, user, ip, "Código incorrecto")
     secreto = mfa.nuevo_secreto()
     token = _create_token({"sub": user.username, "type": "mfa", "paso": "reconfigurar",
                            "pendiente": mfa.cifrar(secreto)},
                           datetime.now(UTC) + timedelta(minutes=_MFA_MINUTOS))
-    await sesiones.registrar_evento(db, "mfa_qr_nuevo", usuario=user, ip=ip)
+    await sesiones.registrar_evento(db, "mfa_qr_nuevo", usuario=user, ip=ip, detalle="sin codigo")
     await db.commit()
     return MfaReconfiguracion(mfa_token=token, secreto=secreto,
                               uri=mfa.uri_otpauth(secreto, user.username))
@@ -291,6 +291,8 @@ async def mfa_reactivar(body: MfaCodigoRequest, request: Request, db: AsyncSessi
     user.mfa_ultimo_paso = paso
     codigos = await _nuevos_respaldos(db, user)
     await sesiones.registrar_evento(db, "mfa_reconfigurado", usuario=user, ip=ip)
+    # Celular nuevo: las sesiones abiertas antes (de quien sea) dejan de servir
+    await sesiones.cerrar_todas(db, user.id, "mfa_reconfigurado")
     return await _abrir_sesion(db, user, request, codigos_respaldo=codigos)
 
 

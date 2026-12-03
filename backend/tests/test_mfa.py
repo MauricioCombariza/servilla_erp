@@ -218,17 +218,17 @@ async def _codigo_actual() -> str:
     return mfa.codigo_en(secreto, max((ultimo or 0) + 1, mfa.paso_actual()))
 
 
-async def _qr_nuevo(client, codigo: str):
+async def _qr_nuevo(client):
+    """Cambio de celular: solo con usuario y clave, sin código."""
     paso1 = await _login(client)
     assert paso1["mfa_paso"] == "verificar"
-    return await client.post("/api/auth/mfa/reconfigurar",
-                             json={"mfa_token": paso1["mfa_token"], "codigo": codigo})
+    return await client.post("/api/auth/mfa/reconfigurar", json={"mfa_token": paso1["mfa_token"]})
 
 
 async def test_qr_nuevo_reemplaza_el_celular_y_los_respaldos(client):
     viejos = (await _configurar(client))["codigos_respaldo"]
     secreto_viejo = await _secreto()
-    r = await _qr_nuevo(client, await _codigo_actual())
+    r = await _qr_nuevo(client)
     assert r.status_code == 200, r.text
     nuevo = r.json()
     assert nuevo["uri"].startswith("otpauth://totp/") and nuevo["secreto"] != secreto_viejo
@@ -254,34 +254,43 @@ async def test_qr_nuevo_reemplaza_el_celular_y_los_respaldos(client):
         assert r.status_code == 401
 
 
-async def test_qr_nuevo_con_codigo_de_respaldo(client):
+async def test_qr_nuevo_ignora_el_codigo_del_frontend_viejo(client):
+    # El frontend en caché todavía manda un código: se ignora y no gasta el respaldo
     codigos = (await _configurar(client))["codigos_respaldo"]
-    r = await _qr_nuevo(client, codigos[2])
+    paso1 = await _login(client)
+    r = await client.post("/api/auth/mfa/reconfigurar",
+                          json={"mfa_token": paso1["mfa_token"], "codigo": codigos[2]})
     assert r.status_code == 200, r.text
-    # Ese respaldo quedó usado
     paso1 = await _login(client)
     r = await client.post("/api/auth/mfa/verificar", json={"mfa_token": paso1["mfa_token"], "codigo": codigos[2]})
-    assert r.status_code == 401
+    assert r.status_code == 200
 
 
 async def test_qr_nuevo_sin_terminar_deja_el_celular_viejo(client):
-    # Con un respaldo: dos códigos de la app seguidos se saldrían de la ventana de tiempo
-    codigos = (await _configurar(client))["codigos_respaldo"]
-    assert (await _qr_nuevo(client, codigos[0])).status_code == 200
+    await _configurar(client)
+    assert (await _qr_nuevo(client)).status_code == 200
     paso1 = await _login(client)
     r = await client.post("/api/auth/mfa/verificar",
                           json={"mfa_token": paso1["mfa_token"], "codigo": await _codigo_actual()})
     assert r.status_code == 200
 
 
-async def test_qr_nuevo_con_codigos_malos_bloquea(client):
-    await _configurar(client)
+async def test_qr_nuevo_cierra_las_sesiones_anteriores(client):
     paso1 = await _login(client)
-    for _ in range(settings.login_max_intentos - 1):
-        r = await client.post("/api/auth/mfa/reconfigurar", json={"mfa_token": paso1["mfa_token"], "codigo": "000000"})
-        assert r.status_code == 401
-    r = await client.post("/api/auth/mfa/reconfigurar", json={"mfa_token": paso1["mfa_token"], "codigo": "000000"})
-    assert r.status_code == 423
+    conf = (await client.post("/api/auth/mfa/configurar", json={"mfa_token": paso1["mfa_token"]})).json()
+    r = await client.post("/api/auth/mfa/activar", json={
+        "mfa_token": paso1["mfa_token"], "codigo": mfa.codigo_en(conf["secreto"], mfa.paso_actual())})
+    assert r.status_code == 200, r.text
+    refresh_viejo = r.cookies.get("servilla_refresh")
+    assert refresh_viejo
+
+    nuevo = (await _qr_nuevo(client)).json()
+    r = await client.post("/api/auth/mfa/reactivar", json={
+        "mfa_token": nuevo["mfa_token"], "codigo": mfa.codigo_en(nuevo["secreto"], mfa.paso_actual())})
+    assert r.status_code == 200, r.text
+    # La sesión abierta antes del celular nuevo ya no sirve; la nueva sí
+    assert (await client.post("/api/auth/refresh", json={"refresh_token": refresh_viejo})).status_code == 401
+    assert (await client.get("/api/auth/me", headers=_h(r.json()["access_token"]))).status_code == 200
 
 
 async def test_qr_nuevo_tokens_de_otro_paso_no_sirven(client):
@@ -292,8 +301,7 @@ async def test_qr_nuevo_tokens_de_otro_paso_no_sirven(client):
     assert r.status_code == 401
     r = await client.post("/api/auth/mfa/configurar", json={"mfa_token": paso1["mfa_token"]})
     assert r.status_code == 401
-    nuevo = (await client.post("/api/auth/mfa/reconfigurar",
-                               json={"mfa_token": paso1["mfa_token"], "codigo": await _codigo_actual()})).json()
+    nuevo = (await client.post("/api/auth/mfa/reconfigurar", json={"mfa_token": paso1["mfa_token"]})).json()
     # El token del QR nuevo no sirve para entrar ni para la API
     r = await client.post("/api/auth/mfa/verificar", json={"mfa_token": nuevo["mfa_token"], "codigo": "123456"})
     assert r.status_code == 401
