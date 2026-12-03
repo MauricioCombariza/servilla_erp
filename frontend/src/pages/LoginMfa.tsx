@@ -24,24 +24,23 @@ interface PasoProps {
 
 /**
  * Ya tiene el segundo factor: pide el código de la app (o uno de respaldo).
- * Con "Cambié de celular" ese mismo código, en vez de entrar, pide un QR nuevo.
+ * "Cambié de celular" genera un QR nuevo sin pedir código (basta la clave).
  */
 export function PasoCodigo({ pendiente, onListo, onVolver, onQrNuevo }: PasoProps & {
   onQrNuevo: (q: MfaQrNuevo) => void;
 }) {
   const [codigo, setCodigo] = useState("");
   const [respaldo, setRespaldo] = useState(false);
-  const [qrNuevo, setQrNuevo] = useState(false);
   const [error, setError] = useState("");
   const [enviando, setEnviando] = useState(false);
+  const [generando, setGenerando] = useState(false);
 
   async function enviar(e: React.FormEvent) {
     e.preventDefault();
     setEnviando(true);
     setError("");
     try {
-      if (qrNuevo) onQrNuevo((await authApi.mfaReconfigurar(pendiente.mfa_token, codigo)).data);
-      else onListo((await authApi.mfaVerificar(pendiente.mfa_token, codigo)).data);
+      onListo((await authApi.mfaVerificar(pendiente.mfa_token, codigo)).data);
     } catch (err) {
       const m = mensaje(err, "Código incorrecto");
       if (m.vencido) onVolver(m.texto);
@@ -52,57 +51,55 @@ export function PasoCodigo({ pendiente, onListo, onVolver, onQrNuevo }: PasoProp
     }
   }
 
+  async function qrNuevo() {
+    setGenerando(true);
+    setError("");
+    try {
+      onQrNuevo((await authApi.mfaReconfigurar(pendiente.mfa_token)).data);
+    } catch (err) {
+      const m = mensaje(err, "No se pudo generar el código QR");
+      if (m.vencido) onVolver(m.texto);
+      else setError(m.texto);
+    } finally {
+      setGenerando(false);
+    }
+  }
+
   return (
     <form onSubmit={enviar} className="space-y-4">
       <p className="text-sm text-gray-700">
-        Hola, {pendiente.nombre_completo}. {qrNuevo
-          ? "Para generar un QR nuevo, escribe el código de 6 dígitos que muestra la app en el celular de antes, o uno de tus códigos de respaldo."
-          : respaldo
+        Hola, {pendiente.nombre_completo}. {respaldo
           ? "Escribe uno de tus códigos de respaldo (cada uno sirve una sola vez)."
           : "Abre la app de autenticación del celular y escribe el código de 6 dígitos de Servilla ERP."}
       </p>
       <input
         value={codigo}
         onChange={(e) => setCodigo(e.target.value)}
-        inputMode={respaldo || qrNuevo ? "text" : "numeric"}
+        inputMode={respaldo ? "text" : "numeric"}
         autoComplete="one-time-code"
         autoCapitalize="characters"
-        maxLength={respaldo || qrNuevo ? 9 : 6}
-        placeholder={qrNuevo ? "123456 o ABCD-EFGH" : respaldo ? "ABCD-EFGH" : "123456"}
+        maxLength={respaldo ? 9 : 6}
+        placeholder={respaldo ? "ABCD-EFGH" : "123456"}
         className={claseInput}
         autoFocus
       />
       {error && <p className="text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2">{error}</p>}
-      <button type="submit" disabled={enviando || codigo.trim().length < 6} className={claseBoton}>
-        {enviando ? "Verificando..." : qrNuevo ? "Generar QR nuevo" : "Ingresar"}
+      <button type="submit" disabled={enviando || generando || codigo.trim().length < 6} className={claseBoton}>
+        {enviando ? "Verificando..." : "Ingresar"}
       </button>
       <div className="flex justify-between text-xs">
-        {qrNuevo ? (
-          <button type="button" onClick={() => { setQrNuevo(false); setCodigo(""); setError(""); }}
-                  className="text-primary hover:underline">
-            Solo quiero ingresar
-          </button>
-        ) : (
-          <button type="button" onClick={() => { setRespaldo(!respaldo); setCodigo(""); setError(""); }}
-                  className="text-primary hover:underline">
-            {respaldo ? "Usar el código de la app" : "No tengo el celular"}
-          </button>
-        )}
+        <button type="button" onClick={() => { setRespaldo(!respaldo); setCodigo(""); setError(""); }}
+                className="text-primary hover:underline">
+          {respaldo ? "Usar el código de la app" : "Tengo un código de respaldo"}
+        </button>
         <button type="button" onClick={() => onVolver()} className="text-gray-500 hover:underline">
           Volver
         </button>
       </div>
-      {!qrNuevo && (
-        <button type="button" onClick={() => { setQrNuevo(true); setRespaldo(false); setCodigo(""); setError(""); }}
-                className="w-full text-xs text-primary hover:underline">
-          Cambié de celular: generar QR nuevo
-        </button>
-      )}
-      {respaldo && !qrNuevo && (
-        <p className="text-xs text-gray-500">
-          Si tampoco tienes los códigos de respaldo, pide al administrador que reinicie tu segundo factor.
-        </p>
-      )}
+      <button type="button" onClick={() => void qrNuevo()} disabled={enviando || generando}
+              className="w-full text-xs text-primary hover:underline disabled:opacity-60">
+        {generando ? "Generando QR…" : "Cambié de celular o borré la app: generar QR nuevo"}
+      </button>
     </form>
   );
 }
