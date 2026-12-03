@@ -1,5 +1,6 @@
-"""Subsidio de transporte de /labores: con menos de 2 horas en el día no se paga
-(decisión 2026-11-05). Se crea al llegar a 2 h y se quita si el día baja de 2 h."""
+"""Subsidio de transporte de /labores: con menos de 3 horas en el día no se paga
+(decisión 2026-11-05 con 2 h, subida a 3 h el 2026-12-03). Se crea al llegar a 3 h
+y se quita si el día baja de 3 h."""
 from datetime import date
 
 import pytest
@@ -72,25 +73,26 @@ async def _registrar(client, headers, pid, horas):
     return r.json()["id"]
 
 
-async def test_menos_de_2_horas_no_tiene_subsidio(client, admin_headers, persona_id):
-    await _registrar(client, admin_headers, persona_id, 1)
+async def test_menos_de_3_horas_no_tiene_subsidio(client, admin_headers, persona_id):
+    await _registrar(client, admin_headers, persona_id, 2.5)
     assert await _subsidio(persona_id) is None
 
 
-async def test_al_llegar_a_2_horas_en_el_dia_si_hay_subsidio(client, admin_headers, persona_id):
-    await _registrar(client, admin_headers, persona_id, 1)
+async def test_al_llegar_a_3_horas_en_el_dia_si_hay_subsidio(client, admin_headers, persona_id):
+    await _registrar(client, admin_headers, persona_id, 2)
+    assert await _subsidio(persona_id) is None
     await _registrar(client, admin_headers, persona_id, 1.5)
     sub = await _subsidio(persona_id)
-    assert sub is not None and float(sub["horas_totales"]) == 2.5 and float(sub["tarifa"]) > 0
+    assert sub is not None and float(sub["horas_totales"]) == 3.5 and float(sub["tarifa"]) > 0
 
 
-async def test_exactamente_2_horas_si_tiene_subsidio(client, admin_headers, persona_id):
-    await _registrar(client, admin_headers, persona_id, 2)
+async def test_exactamente_3_horas_si_tiene_subsidio(client, admin_headers, persona_id):
+    await _registrar(client, admin_headers, persona_id, 3)
     assert await _subsidio(persona_id) is not None
 
 
-async def test_si_el_dia_baja_de_2_horas_se_quita_el_subsidio(client, admin_headers, persona_id):
-    await _registrar(client, admin_headers, persona_id, 1)
+async def test_si_el_dia_baja_de_3_horas_se_quita_el_subsidio(client, admin_headers, persona_id):
+    await _registrar(client, admin_headers, persona_id, 2)
     segundo = await _registrar(client, admin_headers, persona_id, 1.5)
     assert await _subsidio(persona_id) is not None
 
@@ -99,11 +101,11 @@ async def test_si_el_dia_baja_de_2_horas_se_quita_el_subsidio(client, admin_head
     assert await _subsidio(persona_id) is None
 
 
-async def test_editar_horas_por_debajo_de_2_quita_el_subsidio(client, admin_headers, persona_id):
-    hora = await _registrar(client, admin_headers, persona_id, 3)
+async def test_editar_horas_por_debajo_de_3_quita_el_subsidio(client, admin_headers, persona_id):
+    hora = await _registrar(client, admin_headers, persona_id, 4)
     assert await _subsidio(persona_id) is not None
 
-    r = await client.put(f"/api/labores/horas/{hora}", headers=admin_headers, json={"horas_trabajadas": 1.5})
+    r = await client.put(f"/api/labores/horas/{hora}", headers=admin_headers, json={"horas_trabajadas": 2.5})
     assert r.status_code == 200, r.text
     assert await _subsidio(persona_id) is None
 
@@ -119,3 +121,30 @@ async def test_subsidio_ya_liquidado_no_se_toca(client, admin_headers, persona_i
     r = await client.put(f"/api/labores/horas/{hora}", headers=admin_headers, json={"horas_trabajadas": 1})
     assert r.status_code == 200, r.text
     assert await _subsidio(persona_id) is not None
+
+
+async def test_backfill_borra_subsidios_viejos_bajo_el_minimo(client, admin_headers, persona_id):
+    """Subsidios creados con la regla anterior (día con 1 h) se borran; liquidados y manuales no."""
+    from scripts.backfill_subsidio_transporte import main as backfill
+
+    await _registrar(client, admin_headers, persona_id, 1)
+    otro_dia, dia_manual = date(2026, 6, 16), date(2026, 6, 17)
+    async with AsyncSessionLocal() as db:
+        for fecha, origen, liquidado in ((DIA, "automatico", False),
+                                         (otro_dia, "recalculado", True),
+                                         (dia_manual, "manual", False)):
+            await db.execute(text("""
+                INSERT INTO subsidio_transporte (personal_id, fecha, horas_totales, tipo_subsidio,
+                                                 tarifa, origen, liquidado)
+                VALUES (:p, :f, 1, 'transporte_completo', 8333, :o, :l)
+            """), {"p": persona_id, "f": fecha, "o": origen, "l": liquidado})
+        await db.commit()
+
+    await backfill(commit=True)
+
+    assert await _subsidio(persona_id) is None
+    async with AsyncSessionLocal() as db:
+        quedan = (await db.execute(text("""
+            SELECT fecha FROM subsidio_transporte WHERE personal_id = :p ORDER BY fecha
+        """), {"p": persona_id})).scalars().all()
+    assert quedan == [otro_dia, dia_manual]
