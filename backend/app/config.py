@@ -80,6 +80,11 @@ class Settings(BaseSettings):
     imile_tracking_activo: bool = False
     # ETL legacy.guiaNNNN → operacion.guias cada 10 min (etl_guias.py). En pruebas no arranca.
     etl_guias_activo: bool = True
+    # S6: llaves del cifrado de campos personales de operacion.guias (cifrado_s6.py). Son
+    # archivos montados como secrets de Docker, nunca valores en el .env. Sin ellas, el ETL
+    # no corre (no escribe nada en claro).
+    s6_llave_archivo: str = "/run/secrets/s6_llave"
+    s6_indice_archivo: str = "/run/secrets/s6_indice"
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

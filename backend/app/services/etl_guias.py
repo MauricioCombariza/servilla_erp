@@ -16,6 +16,13 @@ Reglas:
   Todas las versiones van a guias_conflictos con `gana` marcado.
 - Sin serial: solo a guias_conflictos.
 
+S6 (§7.3): los campos personales (cifrado_s6.CIFRADAS) se cifran ya al leer legacy, así
+que en las tablas temporales, en guias y en guias_conflictos.datos solo hay texto cifrado.
+Si la fila no cambió desde la corrida anterior (mismo hash y misma versión de llave), se
+reutiliza el cifrado que ya está en guias: la corrida completa diaria no recifra 1,4 M de
+filas. Si cambia la versión de la llave, el ETL relee completa cada tabla y recifra todo.
+Sin llaves no corre.
+
 Para recalcular un ganador no se relee legacy (sus tablas no tienen índice por serial):
 las versiones de un serial son las filas cambiadas, la que está en guias y las que están en
 guias_conflictos (que guarda la fila completa en `datos`). Si un serial tiene una sola
@@ -33,6 +40,9 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+
+from app.services import cifrado_s6
+from app.services.cifrado_s6 import CIFRADAS, CLIENTE_CIFRADAS, OPCIONES, Llaves
 
 log = logging.getLogger(__name__)
 
@@ -75,8 +85,15 @@ CLIENTE = (
     "fec_repor", "cant",
 )
 
-# Lo que se copia a operacion.guias (sin id ni actualizado)
-CARGA = ["serial", *COLUMNAS, "datos_cliente", "tabla_legacy", "recno_legacy", "hash_legacy"]
+# Lo que se copia a operacion.guias (sin id ni actualizado): los campos personales van
+# solo cifrados (<campo>_c) y con su índice ciego (<campo>_ix).
+INDICES = tuple(cifrado_s6.INDICES)
+CARGA = [
+    "serial", *(n for n in COLUMNAS if n not in CIFRADAS),
+    *(f"{n}_c" for n in CIFRADAS), *(f"{n}_ix" for n in INDICES), "llave_version",
+    "datos_cliente", "tabla_legacy", "recno_legacy", "hash_legacy",
+]
+_NORMALIZA = {"cedula": cifrado_s6.sql_norm_cedula, "telefono": cifrado_s6.sql_norm_telefono}
 
 _NUM = r"^\s*-?[0-9]+(\.[0-9]+)?\s*$"
 
@@ -90,10 +107,10 @@ def _lista(cols, prefijo: str = "") -> str:
 
 
 def _expr(col: str, origen: str | None, destino: str) -> str:
-    """Expresión que lleva la columna de legacy al tipo de operacion.guias."""
+    """Expresión que lleva la columna l.<col> de legacy al tipo de operacion.guias."""
     if origen is None:
         return f"NULL::{destino}"
-    c = _id(col)
+    c = "l." + _id(col)
     if origen == destino:
         return c
     if destino == "text":
@@ -119,6 +136,7 @@ class Resultado:
     sin_serial: int = 0
     segundos: float = 0.0
     omitida: bool = False  # otra corrida tenía el candado
+    cifradas: int = 0  # filas de legacy que se cifraron (las demás reutilizaron su cifrado)
 
 
 async def _tablas_legacy(c: AsyncConnection) -> dict[str, dict[str, str]]:
@@ -145,26 +163,53 @@ def _select_candidatas(tabla: str, cols: dict[str, str], con_desde: bool) -> str
     exprs = {n: _expr(n, cols.get(n), t) for n, t in COLUMNAS.items()}
     fechas = [exprs[f] for f in FECHAS_RETENCION if f in cols]
     retencion = f"COALESCE({', '.join(fechas)}) >= :desde" if fechas else "false"
+
+    valido = f"(NOT l._borrado AND COALESCE({retencion}, false))"
+
+    # Reutiliza el cifrado de guias si la fila no cambió (g.id no nulo); las que no entran
+    # (borradas o fuera de retención) no se cifran: solo sirven para sacarlas de operacion.
+    def cifra(expr: str) -> str:
+        return f"pgp_sym_encrypt(NULLIF({expr}, ''), :llave, '{OPCIONES}')"
+
+    def reusa(columna: str, nuevo: str) -> str:
+        return f"CASE WHEN g.id IS NOT NULL THEN g.{_id(columna)} WHEN NOT {valido} THEN NULL ELSE {nuevo} END"
+
+    cifradas = [reusa(f"{n}_c", cifra(exprs[n])) for n in CIFRADAS]
+    indices = [reusa(f"{n}_ix", f"hmac({_NORMALIZA[cifrado_s6.INDICES[n]](exprs[n])}, :llave_indice, 'sha256')")
+               for n in INDICES]
     cliente = [c for c in CLIENTE if c in cols]
-    datos = (
-        "NULLIF(jsonb_strip_nulls(jsonb_build_object("
-        + ", ".join(f"'{c}', {_id(c)}" for c in cliente)
-        + ")), '{}'::jsonb)"
-    ) if cliente else "NULL::jsonb"
-    donde = "_visto_en <= :hasta" + (" AND _visto_en > :desde_visto" if con_desde else "")
+    pares = [
+        f"'{c}_c', encode({cifra('l.' + _id(c) + '::text')}, 'base64')" if c in CLIENTE_CIFRADAS
+        else f"'{c}', l.{_id(c)}"
+        for c in cliente
+    ]
+    datos = reusa("datos_cliente", (
+        "NULLIF(jsonb_strip_nulls(jsonb_build_object(" + ", ".join(pares) + ")), '{}'::jsonb)"
+    )) if cliente else "NULL::jsonb"
+    donde = "l._visto_en <= :hasta" + (" AND l._visto_en > :desde_visto" if con_desde else "")
     return f"""
-        INSERT INTO _cand ({_lista(CARGA)}, valido)
-        SELECT NULLIF(btrim({_id('serial')}::text), ''),
-               {', '.join(exprs[n] for n in COLUMNAS)},
-               {datos}, :tabla, _recno, _hash,
-               (NOT _borrado AND COALESCE({retencion}, false))
-          FROM legacy.{_id(tabla)}
+        INSERT INTO _cand ({_lista(CARGA)}, valido, cifrada)
+        SELECT NULLIF(btrim(l.{_id('serial')}::text), ''),
+               {', '.join(exprs[n] for n in COLUMNAS if n not in CIFRADAS)},
+               {', '.join(cifradas)}, {', '.join(indices)}, :version,
+               {datos}, :tabla, l._recno, l._hash,
+               {valido},
+               g.id IS NULL AND {valido}
+          FROM legacy.{_id(tabla)} l
+          LEFT JOIN operacion.guias g
+            ON g.tabla_legacy = :tabla AND g.recno_legacy = l._recno
+           AND g.hash_legacy = l._hash AND g.llave_version = :version
          WHERE {donde}
     """
 
 
-async def correr(engine: AsyncEngine, completa: bool = False) -> Resultado:
-    """Una corrida del ETL. completa=True relee todas las filas de todas las tablas."""
+async def correr(engine: AsyncEngine, completa: bool = False, llaves: Llaves | None = None) -> Resultado:
+    """Una corrida del ETL. completa=True relee todas las filas de todas las tablas.
+
+    Sin `llaves` las lee de los secrets (cifrado_s6.cargar); si faltan, lanza SinLlaves antes
+    de tocar la base.
+    """
+    llaves = llaves or cifrado_s6.cargar()
     inicio = time.monotonic()
     res = Resultado(completa=completa)
     async with engine.connect() as conexion:
@@ -173,22 +218,22 @@ async def correr(engine: AsyncEngine, completa: bool = False) -> Resultado:
             if not await c.scalar(text("SELECT pg_try_advisory_xact_lock(hashtext(:k))"), {"k": CANDADO}):
                 res.omitida = True
                 return res
-            await _correr(c, res)
+            await _correr(c, res, llaves)
     res.segundos = round(time.monotonic() - inicio, 2)
     return res
 
 
-async def _correr(c: AsyncConnection, res: Resultado) -> None:
+async def _correr(c: AsyncConnection, res: Resultado, llaves: Llaves) -> None:
     tablas = await _tablas_legacy(c)
-    estado = {t: (u, v) for t, u, v in await c.execute(
-        text("SELECT tabla, ultima_corrida, visto_hasta FROM operacion._etl"))}
+    estado = {t: (u, v, k) for t, u, v, k in await c.execute(
+        text("SELECT tabla, ultima_corrida, visto_hasta, llave_version FROM operacion._etl"))}
     buena = {t: u for t, u in await c.execute(
         text("SELECT tabla, ultima_buena FROM legacy._archivos"))}
     ahora = await c.scalar(text("SELECT now()"))
 
     await c.execute(text(
-        f"CREATE TEMP TABLE _cand ON COMMIT DROP AS SELECT {_lista(CARGA)}, true AS valido "
-        "FROM operacion.guias WITH NO DATA"))
+        f"CREATE TEMP TABLE _cand ON COMMIT DROP AS SELECT {_lista(CARGA)}, true AS valido, "
+        "true AS cifrada FROM operacion.guias WITH NO DATA"))
     await c.execute(text(
         f"CREATE TEMP TABLE _pool ON COMMIT DROP AS SELECT {_lista(CARGA)} FROM operacion.guias WITH NO DATA"))
     await c.execute(text("CREATE TEMP TABLE _origen (tabla_legacy text, recno_legacy integer) ON COMMIT DROP"))
@@ -196,7 +241,8 @@ async def _correr(c: AsyncConnection, res: Resultado) -> None:
     hastas: dict[str, datetime | None] = {}
     for tabla, cols in sorted(tablas.items()):
         previo = estado.get(tabla)
-        incremental = not res.completa and previo is not None
+        # Con otra versión de llave la tabla se relee completa para recifrarla
+        incremental = not res.completa and previo is not None and previo[2] == llaves.version
         if incremental and not (buena.get(tabla) and buena[tabla] > previo[0]):
             continue  # el replicador no la tocó desde la última corrida
         hasta = await c.scalar(text(f"SELECT max(_visto_en) FROM legacy.{_id(tabla)}"))
@@ -206,7 +252,8 @@ async def _correr(c: AsyncConnection, res: Resultado) -> None:
         sql = _select_candidatas(tabla, cols, con_desde=desde_visto is not None)
         if sql is None or hasta is None:
             continue
-        params = {"tabla": tabla, "desde": DESDE, "hasta": hasta}
+        params = {"tabla": tabla, "desde": DESDE, "hasta": hasta, "version": llaves.version,
+                  "llave": llaves.cifrado, "llave_indice": llaves.indice}
         if desde_visto is not None:
             params["desde_visto"] = desde_visto
         r = await c.execute(text(sql), params)
@@ -231,16 +278,19 @@ async def _correr(c: AsyncConnection, res: Resultado) -> None:
         """), {"t": list(tablas)})
 
     if res.tablas:
+        res.cifradas = await c.scalar(text("SELECT count(*) FROM _cand WHERE cifrada"))
         await _aplicar(c, res)
         await c.execute(text("""
-            INSERT INTO operacion._etl (tabla, ultima_corrida, visto_hasta, filas)
+            INSERT INTO operacion._etl (tabla, ultima_corrida, visto_hasta, filas, llave_version)
             SELECT t.tabla, :ahora, t.hasta,
                    (SELECT count(*) FROM operacion.guias g WHERE g.tabla_legacy = t.tabla)
+                   , :version
               FROM unnest(CAST(:tablas AS text[]), CAST(:hastas AS timestamptz[])) AS t(tabla, hasta)
             ON CONFLICT (tabla) DO UPDATE SET ultima_corrida = EXCLUDED.ultima_corrida,
                    visto_hasta = COALESCE(EXCLUDED.visto_hasta, operacion._etl.visto_hasta),
-                   filas = EXCLUDED.filas
-        """), {"ahora": ahora, "tablas": res.tablas, "hastas": [hastas[t] for t in res.tablas]})
+                   filas = EXCLUDED.filas, llave_version = EXCLUDED.llave_version
+        """), {"ahora": ahora, "tablas": res.tablas, "hastas": [hastas[t] for t in res.tablas],
+               "version": llaves.version})
 
     res.repetidos = await c.scalar(text(
         "SELECT count(*) FROM operacion.guias_conflictos WHERE motivo = 'repetido'"))
@@ -287,11 +337,15 @@ async def _aplicar(c: AsyncConnection, res: Resultado) -> None:
         await c.execute(text(p))
 
     sets = ", ".join(f"{_id(n)} = EXCLUDED.{_id(n)}" for n in CARGA if n != "serial")
+    # Hasta la migración 068 siguen las columnas en claro: al reescribir una fila se vacían
+    en_claro = ", ".join(f"{_id(n)} = NULL" for n in CIFRADAS)
     r = await c.execute(text(f"""
         INSERT INTO operacion.guias ({carga}) SELECT {carga} FROM _ganadores
-        ON CONFLICT (serial) DO UPDATE SET {sets}, actualizado = now()
-         WHERE (operacion.guias.hash_legacy, operacion.guias.tabla_legacy, operacion.guias.recno_legacy)
-               IS DISTINCT FROM (EXCLUDED.hash_legacy, EXCLUDED.tabla_legacy, EXCLUDED.recno_legacy)
+        ON CONFLICT (serial) DO UPDATE SET {sets}, {en_claro}, actualizado = now()
+         WHERE (operacion.guias.hash_legacy, operacion.guias.tabla_legacy, operacion.guias.recno_legacy,
+                operacion.guias.llave_version)
+               IS DISTINCT FROM (EXCLUDED.hash_legacy, EXCLUDED.tabla_legacy, EXCLUDED.recno_legacy,
+                                 EXCLUDED.llave_version)
     """))
     res.escritas = r.rowcount
     r = await c.execute(text("""
@@ -315,7 +369,8 @@ async def _aplicar(c: AsyncConnection, res: Resultado) -> None:
     """))
     await c.execute(text("""
         INSERT INTO operacion.guias_conflictos (tabla_legacy, recno_legacy, serial, hash_legacy, f_emi, motivo, gana, datos)
-        SELECT tabla_legacy, recno_legacy, NULL, hash_legacy, f_emi, 'sin_serial', false, to_jsonb(k) - 'valido'
+        SELECT tabla_legacy, recno_legacy, NULL, hash_legacy, f_emi, 'sin_serial', false,
+               to_jsonb(k) - 'valido' - 'cifrada'
           FROM _cand k WHERE valido AND serial IS NULL
     """))
 
@@ -343,5 +398,7 @@ async def ciclo(engine: AsyncEngine) -> None:
                 log.info("etl_guias: %s", r)
         except asyncio.CancelledError:
             raise
+        except cifrado_s6.SinLlaves as e:
+            log.error("etl_guias: no corre: %s (no se escribe nada en claro)", e)
         except Exception:
             log.exception("etl_guias: la corrida falló; se reintenta en la siguiente")
