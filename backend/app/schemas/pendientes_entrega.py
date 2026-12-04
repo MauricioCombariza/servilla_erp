@@ -83,7 +83,7 @@ class EnvioPreview(BaseModel):
 class EnvioRequest(BaseModel):
     tipo: Literal["courier_externo", "mensajero"] = "courier_externo"
     codigos: list[str] | None = Field(default=None, max_length=500)
-    dias_corte: int = Field(default=60, ge=1, le=365)
+    dias_corte: int = Field(default=90, ge=1, le=365)
 
 
 class EnvioError(BaseModel):

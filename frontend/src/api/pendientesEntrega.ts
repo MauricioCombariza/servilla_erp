@@ -79,23 +79,23 @@ export interface EnvioResultado {
 }
 
 export const pendientesEntregaApi = {
-  resumen: (tipo: TipoPersonalPendientes, diasCorte = 60) =>
+  resumen: (tipo: TipoPersonalPendientes, diasCorte = 90) =>
     api.get<PendientesEntregaResumen>("/pendientes-entrega/resumen", {
       params: { tipo, dias_corte: diasCorte },
     }),
 
-  resumenMensual: (diasCorte = 60) =>
+  resumenMensual: (diasCorte = 90) =>
     api.get<ResumenMensualResponse>("/pendientes-entrega/resumen-mensual", {
       params: { dias_corte: diasCorte },
     }),
 
-  descargarExcel: (codigo: string, tipo: TipoPersonalPendientes, diasCorte = 60) =>
+  descargarExcel: (codigo: string, tipo: TipoPersonalPendientes, diasCorte = 90) =>
     api.get(`/pendientes-entrega/${codigo}/excel`, {
       params: { tipo, dias_corte: diasCorte },
       responseType: "blob",
     }),
 
-  descargarExcelMensual: (anomes: string, diasCorte = 60) =>
+  descargarExcelMensual: (anomes: string, diasCorte = 90) =>
     api.get(`/pendientes-entrega/excel-mensual`, {
       params: { anomes, dias_corte: diasCorte },
       responseType: "blob",
