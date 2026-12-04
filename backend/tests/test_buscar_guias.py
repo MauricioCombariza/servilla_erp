@@ -66,6 +66,15 @@ async def test_cedula_y_telefono_con_cualquier_formato():
     assert await _buscar("C.C.", "cedula") == []
 
 
+async def test_cedula_y_telefono_de_relleno_no_se_buscan():
+    await fila("guia9901", 4, "R1", A25, nombred="UNO", identdes="0000000000000", teled1="0000000000")
+    await fila("guia9901", 5, "R2", A25, nombred="DOS", identdes="0000000000000", teled1="0000000000")
+    await correr()
+    assert await _buscar("0000000000000", "cedula") == []
+    assert await _buscar("000-000-0000", "telefono") == []
+    assert await _buscar("11111", "cedula") == []
+
+
 async def test_otra_version_de_llave_no_rompe_la_busqueda():
     await _sql("UPDATE operacion.guias SET llave_version = 's6v0' WHERE serial = '9003860413'")
     [g] = await _buscar("9003860413", "serial")

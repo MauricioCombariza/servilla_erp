@@ -42,6 +42,13 @@ def _escapar_like(valor: str) -> str:
     return valor.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def es_relleno(normalizado: str) -> bool:
+    """Un solo dígito repetido (0000000000000, 1111111…): el valor que se pone cuando no hay
+    cédula o teléfono real. En producción `0…0` (13) lo comparten cientos de destinatarios
+    distintos (medición del 2026-12-04), así que buscarlo mostraría guías de todos ellos."""
+    return len(set(normalizado)) <= 1
+
+
 def enmascarar(valor: str) -> str:
     """Para el registro: solo los últimos 4 dígitos de una cédula o un teléfono."""
     d = cifrado_s6.norm_cedula(valor) or ""
@@ -71,7 +78,7 @@ async def buscar(c: AsyncConnection, llaves: Llaves, termino: str, modo: str) ->
         params["patron"] = f"%{_escapar_like(termino)}%"
     else:
         normal = cifrado_s6.norm_cedula(termino) if modo == "cedula" else cifrado_s6.norm_telefono(termino)
-        if normal is None:
+        if normal is None or es_relleno(normal):
             return []
         donde = "identdes_ix = :ix" if modo == "cedula" else "teled1_ix = :ix"
         params["ix"] = cifrado_s6.indice_ciego(llaves, normal)
