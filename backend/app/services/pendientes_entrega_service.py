@@ -3,12 +3,13 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import defaultdict
+from datetime import date, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.personal import Personal
-from app.services.bases_web import fetch_pendientes_courier
+from app.services.bases_web import PENDIENTES_DIAS_CORTE, fetch_pendientes_courier
 from app.services.excel_utils import construir_excel
 
 _MESES_ES = [
@@ -26,6 +27,16 @@ COLUMNAS_EXCEL_MENSUAL = ["tipo_personal", "courier", *COLUMNAS_EXCEL]
 TIPOS_PERSONAL = ("courier_externo", "mensajero")
 
 _NOMBRE_INVALIDO_RE = re.compile(r"[^A-Za-z0-9_-]")
+
+
+def dias_corte_tipo(tipo_personal: str, dias_corte: int | None = None) -> int:
+    """Días de corte: el que se pida explícitamente o el del tipo de personal (courier 180, mensajero 60)."""
+    return dias_corte if dias_corte is not None else PENDIENTES_DIAS_CORTE[tipo_personal]
+
+
+def corte_f_emi(dias: int) -> str:
+    """Fecha de corte en el formato de histo.f_emi ('YYYY.MM.DD')."""
+    return (date.today() - timedelta(days=dias)).strftime("%Y.%m.%d")
 
 
 def _slug_archivo(nombre: str) -> str:
@@ -121,7 +132,7 @@ def calcular_desglose_planillas(rows: list[dict]) -> list[dict]:
 
 
 async def get_pendientes_agrupados(
-    db: AsyncSession, tipo_personal: str, dias_corte: int = 60,
+    db: AsyncSession, tipo_personal: str, dias_corte: int | None = None,
 ) -> list[tuple[Personal, list[dict]]]:
     """(persona, filas de pendientes) de cada persona activa del tipo, en una sola consulta a histo.
     Incluye a quienes no tienen pendientes (lista vacía)."""
@@ -130,13 +141,13 @@ async def get_pendientes_agrupados(
     if not codigos_map:
         return []
 
-    rows = await fetch_pendientes_courier(list(codigos_map.keys()), dias_corte)
+    rows = await fetch_pendientes_courier(list(codigos_map.keys()), dias_corte_tipo(tipo_personal, dias_corte))
     agrupado = _agrupar_por_cod_men(rows)
     return [(persona, agrupado.get(str(codigo), [])) for codigo, persona in codigos_map.items()]
 
 
 async def get_pendientes_por_personal(
-    db: AsyncSession, tipo_personal: str, dias_corte: int = 60,
+    db: AsyncSession, tipo_personal: str, dias_corte: int | None = None,
 ) -> list[dict]:
     resultado = []
     for persona, filas in await get_pendientes_agrupados(db, tipo_personal, dias_corte):
@@ -155,17 +166,35 @@ async def get_pendientes_por_personal(
     return resultado
 
 
-async def get_resumen_mensual(db: AsyncSession, dias_corte: int = 60) -> list[dict]:
-    """Total de pendientes por mes, combinando courier_externo + mensajero."""
+async def _pendientes_todos(
+    db: AsyncSession, dias_corte: int | None,
+) -> tuple[dict[int, Personal], dict[str, list[dict]]]:
+    """Pendientes de courier_externo + mensajero en una sola consulta, cada uno con el corte
+    de su tipo: se trae con el corte más largo y se recorta por tipo (f_emi 'YYYY.MM.DD'
+    compara bien como texto)."""
     por_tipo = await _get_personal_activo_todos(db)
     codigos_map: dict[int, Personal] = {}
     for tipo in TIPOS_PERSONAL:
         codigos_map.update(_codigos_numericos(por_tipo.get(tipo, [])))
     if not codigos_map:
-        return []
+        return {}, {}
 
-    rows = await fetch_pendientes_courier(list(codigos_map.keys()), dias_corte)
+    dias_max = max(dias_corte_tipo(t, dias_corte) for t in TIPOS_PERSONAL)
+    rows = await fetch_pendientes_courier(list(codigos_map.keys()), dias_max)
     agrupado = _agrupar_por_cod_men(rows)
+    for codigo, persona in codigos_map.items():
+        corte = corte_f_emi(dias_corte_tipo(persona.tipo_personal, dias_corte))
+        clave = str(codigo)
+        if clave in agrupado:
+            agrupado[clave] = [f for f in agrupado[clave] if (f.get("f_emi") or "") >= corte]
+    return codigos_map, agrupado
+
+
+async def get_resumen_mensual(db: AsyncSession, dias_corte: int | None = None) -> list[dict]:
+    """Total de pendientes por mes, combinando courier_externo + mensajero."""
+    codigos_map, agrupado = await _pendientes_todos(db, dias_corte)
+    if not codigos_map:
+        return []
 
     conteo: dict[str, dict[str, int]] = defaultdict(lambda: {"courier_externo": 0, "mensajero": 0})
     filas_por_mes: dict[str, list[dict]] = defaultdict(list)
@@ -194,17 +223,11 @@ async def get_resumen_mensual(db: AsyncSession, dias_corte: int = 60) -> list[di
     return resultado
 
 
-async def get_pendientes_mes(db: AsyncSession, anomes: str, dias_corte: int = 60) -> list[dict]:
+async def get_pendientes_mes(db: AsyncSession, anomes: str, dias_corte: int | None = None) -> list[dict]:
     """Pendientes de un mes específico, combinando courier_externo + mensajero."""
-    por_tipo = await _get_personal_activo_todos(db)
-    codigos_map: dict[int, Personal] = {}
-    for tipo in TIPOS_PERSONAL:
-        codigos_map.update(_codigos_numericos(por_tipo.get(tipo, [])))
+    codigos_map, agrupado = await _pendientes_todos(db, dias_corte)
     if not codigos_map:
         return []
-
-    rows = await fetch_pendientes_courier(list(codigos_map.keys()), dias_corte)
-    agrupado = _agrupar_por_cod_men(rows)
 
     resultado = []
     for codigo, persona in codigos_map.items():
@@ -221,7 +244,7 @@ async def get_pendientes_mes(db: AsyncSession, anomes: str, dias_corte: int = 60
 
 
 async def get_pendientes_courier_individual(
-    db: AsyncSession, codigo: str, tipo_personal: str, dias_corte: int = 60,
+    db: AsyncSession, codigo: str, tipo_personal: str, dias_corte: int | None = None,
 ) -> tuple[Personal, list[dict]] | None:
     result = await db.execute(
         select(Personal).where(
@@ -238,7 +261,7 @@ async def get_pendientes_courier_individual(
     except (TypeError, ValueError):
         return persona, []
 
-    rows = await fetch_pendientes_courier([codigo_int], dias_corte)
+    rows = await fetch_pendientes_courier([codigo_int], dias_corte_tipo(tipo_personal, dias_corte))
     agrupado = _agrupar_por_cod_men(rows)
     return persona, agrupado.get(str(codigo_int), [])
 
