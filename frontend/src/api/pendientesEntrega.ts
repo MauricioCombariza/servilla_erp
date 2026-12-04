@@ -65,11 +65,14 @@ export interface EnvioPreviewRow {
 export interface EnvioPreview {
   configurado: boolean;
   remitente: string;
+  /** Correos que saldrían: los courier con los mismos contactos van en uno solo. */
+  correos: number;
   filas: EnvioPreviewRow[];
 }
 
 export interface EnvioResultado {
   enviados: number;
+  couriers_enviados: number;
   omitidos_sin_contactos: number;
   omitidos_sin_pendientes: number;
   errores: { cod_men: string; nombre: string; error: string }[];

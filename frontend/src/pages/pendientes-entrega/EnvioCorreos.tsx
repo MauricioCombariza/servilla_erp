@@ -129,7 +129,7 @@ function ResumenEnvio({ r }: { r: EnvioResultado }) {
   return (
     <div className={`rounded-lg p-3 text-sm ${r.errores.length ? "bg-amber-50 text-amber-800" : "bg-green-50 text-green-800"}`}>
       <p>
-        Enviados: <b>{r.enviados}</b> · Omitidos sin contactos: <b>{r.omitidos_sin_contactos}</b> · Sin pendientes:{" "}
+        Correos enviados: <b>{r.enviados}</b> ({r.couriers_enviados} courier) · Omitidos sin contactos: <b>{r.omitidos_sin_contactos}</b> · Sin pendientes:{" "}
         <b>{r.omitidos_sin_pendientes}</b>
       </p>
       {r.errores.length > 0 && (
@@ -156,6 +156,7 @@ export function BotonEnviarTodos({ tipo }: { tipo: TipoPersonalPendientes }) {
 
   const filas = preview.data?.filas ?? [];
   const aEnviar = filas.filter((f) => f.accion === "enviar");
+  const nCorreos = preview.data?.correos ?? 0;
 
   function cerrar() {
     if (envio.isPending) return;
@@ -186,8 +187,10 @@ export function BotonEnviarTodos({ tipo }: { tipo: TipoPersonalPendientes }) {
                 </p>
               )}
               <p className="text-sm text-gray-600 mb-3">
-                Desde <b>{preview.data?.remitente}</b> se enviarán <b>{aEnviar.length}</b> correo(s), cada uno con el
-                resumen por mes y el Excel de pendientes del courier.
+                Desde <b>{preview.data?.remitente}</b> se enviarán <b>{nCorreos}</b> correo(s) para{" "}
+                <b>{aEnviar.length}</b> courier, con el resumen por mes y el Excel de pendientes. Los courier que
+                tienen los mismos contactos (por ejemplo, varios códigos de una misma empresa) van en un solo correo
+                con un Excel por código.
               </p>
               <div className="border border-gray-200 rounded-lg overflow-auto mb-4 max-h-[45vh]">
                 <table className="min-w-full text-xs">
@@ -223,10 +226,10 @@ export function BotonEnviarTodos({ tipo }: { tipo: TipoPersonalPendientes }) {
                   </button>
                   <button
                     onClick={() => envio.mutate()}
-                    disabled={envio.isPending || aEnviar.length === 0 || !preview.data?.configurado}
+                    disabled={envio.isPending || nCorreos === 0 || !preview.data?.configurado}
                     className="inline-flex items-center gap-1.5 bg-primary hover:bg-primary-hover text-white px-3 py-1.5 rounded-lg text-sm font-medium disabled:opacity-50"
                   >
-                    <Mail size={15} /> {envio.isPending ? "Enviando..." : `Enviar ${aEnviar.length} correo(s)`}
+                    <Mail size={15} /> {envio.isPending ? "Enviando..." : `Enviar ${nCorreos} correo(s)`}
                   </button>
                 </div>
               )}
@@ -239,8 +242,8 @@ export function BotonEnviarTodos({ tipo }: { tipo: TipoPersonalPendientes }) {
 }
 
 /** Botón ✉️ por fila: envía solo a los contactos de ese courier. */
-export function BotonEnviarUno({ tipo, codMen, nombre, sinContactos }: {
-  tipo: TipoPersonalPendientes; codMen: string; nombre: string; sinContactos: boolean;
+export function BotonEnviarUno({ tipo, codMen, nombre, sinContactos, sinPendientes = false }: {
+  tipo: TipoPersonalPendientes; codMen: string; nombre: string; sinContactos: boolean; sinPendientes?: boolean;
 }) {
   const [msg, setMsg] = useState<{ ok: boolean; texto: string } | null>(null);
   const envio = useMutation({
@@ -255,8 +258,8 @@ export function BotonEnviarUno({ tipo, codMen, nombre, sinContactos }: {
       {msg && <span className={`text-xs ${msg.ok ? "text-green-700" : "text-red-600"}`} title={msg.texto}>{msg.ok ? "✓ Enviado" : "✗ Error"}</span>}
       <button
         onClick={() => { if (confirm(`¿Enviar los pendientes de ${nombre} a sus contactos de seguimiento?`)) envio.mutate(); }}
-        disabled={envio.isPending || sinContactos}
-        title={sinContactos ? "Agrega primero un contacto de seguimiento" : "Enviar correo solo a este courier"}
+        disabled={envio.isPending || sinContactos || sinPendientes}
+        title={sinPendientes ? "No tiene pendientes" : sinContactos ? "Agrega primero un contacto de seguimiento" : "Enviar correo solo a este courier"}
         className="inline-flex items-center border border-gray-300 hover:bg-gray-50 text-gray-700 px-2 py-1.5 rounded-lg text-xs disabled:opacity-40"
       >
         <Mail size={14} />

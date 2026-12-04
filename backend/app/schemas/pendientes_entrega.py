@@ -76,6 +76,7 @@ class EnvioPreviewRow(BaseModel):
 class EnvioPreview(BaseModel):
     configurado: bool
     remitente: str
+    correos: int  # correos que saldrían (los courier con los mismos contactos van juntos)
     filas: list[EnvioPreviewRow]
 
 
@@ -92,7 +93,8 @@ class EnvioError(BaseModel):
 
 
 class EnvioResultado(BaseModel):
-    enviados: int
+    enviados: int  # correos enviados
+    couriers_enviados: int
     omitidos_sin_contactos: int
     omitidos_sin_pendientes: int
     errores: list[EnvioError]

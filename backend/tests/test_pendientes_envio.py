@@ -11,7 +11,7 @@ from app.models.personal import EnvioPendientesCorreo, Personal
 from app.models.usuarios import Usuario
 
 CODIGOS = {"9961": "Courier Con Contacto", "9962": "Courier Sin Contacto", "9963": "Courier Sin Pendientes",
-           "9964": "Courier Falla Envio"}
+           "9964": "Courier Falla Envio", "9965": "Empresa Dos Codigos", "9966": "Empresa Dos Codigos"}
 URL = "/api/pendientes-entrega"
 
 
@@ -75,7 +75,8 @@ async def preparar(monkeypatch):
         await db.commit()
 
     async def fetch_falso(codigos, dias_corte=60):
-        filas = [_fila("9961", "S1"), _fila("9961", "S2", "2026.10"), _fila("9962", "S3"), _fila("9964", "S4")]
+        filas = [_fila("9961", "S1"), _fila("9961", "S2", "2026.10"), _fila("9962", "S3"), _fila("9964", "S4"),
+                 _fila("9965", "S5"), _fila("9966", "S6"), _fila("9966", "S7")]
         return [f for f in filas if int(f["cod_men"]) in codigos]
 
     monkeypatch.setattr(pend_svc, "fetch_pendientes_courier", fetch_falso)
@@ -118,9 +119,10 @@ async def test_preview_y_envio(client, headers, preparar):
     prev = (await client.get(f"{URL}/envio/preview", headers=headers)).json()
     assert prev["configurado"] is True
     acciones = {f["cod_men"]: f["accion"] for f in prev["filas"] if f["cod_men"] in CODIGOS}
-    assert acciones == {"9961": "enviar", "9962": "sin_contactos", "9963": "sin_pendientes", "9964": "enviar"}
+    assert acciones == {"9961": "enviar", "9962": "sin_contactos", "9963": "sin_pendientes", "9964": "enviar",
+                        "9965": "sin_contactos", "9966": "sin_contactos"}
 
-    r = await client.post(f"{URL}/envio", json={"codigos": list(CODIGOS)}, headers=headers)
+    r = await client.post(f"{URL}/envio", json={"codigos": ["9961", "9962", "9963", "9964"]}, headers=headers)
     assert r.status_code == 200
     res = r.json()
     assert res["enviados"] == 1
@@ -161,3 +163,33 @@ async def test_sin_permiso_de_envio(client):
     h = {"Authorization": f"Bearer {r.json()['access_token']}"}
     assert (await client.get(f"{URL}/contactos", headers=h)).status_code == 403
     assert (await client.post(f"{URL}/envio", json={}, headers=h)).status_code == 403
+
+
+async def test_mismos_contactos_van_en_un_solo_correo(client, headers, preparar):
+    for cod in ("9965", "9966"):
+        await _agregar(client, headers, preparar[cod], "lidia@ejemplo.com")
+        await _agregar(client, headers, preparar[cod], "leydy@ejemplo.com")
+    # mismo grupo aunque cambie el orden y las mayúsculas
+    await _agregar(client, headers, preparar["9961"], "LEYDY@ejemplo.com")
+    await _agregar(client, headers, preparar["9961"], "lidia@ejemplo.com")
+
+    prev = (await client.get(f"{URL}/envio/preview", headers=headers)).json()
+    mias = [f for f in prev["filas"] if f["cod_men"] in CODIGOS and f["accion"] == "enviar"]
+    assert len(mias) == 3
+
+    r = await client.post(f"{URL}/envio", json={"codigos": ["9961", "9965", "9966"]}, headers=headers)
+    res = r.json()
+    assert (res["enviados"], res["couriers_enviados"]) == (1, 3)
+    (msg,) = SMTPFalso.enviados
+    adjuntos = sorted(a.get_filename() for a in msg.iter_attachments())
+    assert len(adjuntos) == 3 and all(a.endswith(".xlsx") for a in adjuntos)
+    assert "9965" in msg["Subject"] or "Empresa Dos Codigos" in msg["Subject"]
+    texto = msg.get_body(("plain",)).get_content()
+    assert "códigos 9961, 9965, 9966" in texto
+    assert texto.count("Total:") == 3
+
+    async with AsyncSessionLocal() as db:
+        n = len((await db.execute(
+            select(EnvioPendientesCorreo).where(EnvioPendientesCorreo.personal_id.in_(list(preparar.values())))
+        )).scalars().all())
+    assert n == 3  # bitácora: una fila por courier
