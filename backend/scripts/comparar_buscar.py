@@ -50,7 +50,7 @@ async def main(n: int) -> None:
                 continue
             dif = [campo for campo, col in CAMPOS if _n(getattr(g, campo)) != _n(h.get(col))]
             # histo.f_emi es VARCHAR 'YYYY.MM.DD'; guias.f_emi es date.
-        if _fecha(g.f_emi) != _fecha(h.get("f_emi")):
+            if _fecha(g.f_emi) != _fecha(h.get("f_emi")):
                 dif.append("f_emi")
             if dif:
                 distintos.append((serial, dif))
