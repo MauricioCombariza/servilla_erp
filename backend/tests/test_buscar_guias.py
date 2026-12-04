@@ -139,3 +139,44 @@ async def test_api_con_bases_web_no_toca_operacion(client, monkeypatch):
     r = await client.get(URL, params={"q": "1023456", "modo": "cedula"})
     assert r.json()["total"] == 0
     assert await _accesos() == []
+
+
+# ── Listado de seriales (POST /api/buscar/paquetes) ─────────────────────────────
+
+async def test_lote_lee_operacion_guias_y_completa_con_histo(client, monkeypatch):
+    pedidos_histo: list[list[str]] = []
+
+    async def histo_falso(seriales):
+        pedidos_histo.append(list(seriales))
+        return [{"serial": "VIEJA-2019", "nombred": "ana", "f_emi": "2019.01.01", "cod_esc": "E"}]
+    monkeypatch.setattr(buscar_router, "buscar_histo_seriales", histo_falso)
+
+    r = await client.post("/api/buscar/paquetes", json={"seriales": ["9003860413 9003860999 VIEJA-2019 NO-EXISTE"]})
+    assert r.status_code == 200, r.text
+    d = {i["serial_buscado"]: i for i in r.json()["items"]}
+    assert d["9003860413"]["fuente"] == "Histórico" and d["9003860413"]["nombre"] == "María Pérez"
+    assert d["9003860999"]["encontrado"] and d["VIEJA-2019"]["encontrado"]
+    assert d["NO-EXISTE"]["encontrado"] is False
+    # A bases_web solo se le pregunta lo que no está en operacion.guias
+    assert pedidos_histo == [["VIEJA-2019", "NO-EXISTE"]]
+    [a] = await _accesos()
+    assert a["detalle"]["modo"] == "lote" and a["resultados"] == 2
+    assert sorted(a["detalle"]["seriales"]) == ["9003860413", "9003860999"]
+
+
+async def test_lote_excel_tambien_se_registra(client, monkeypatch):
+    async def histo_vacio(seriales):
+        return []
+    monkeypatch.setattr(buscar_router, "buscar_histo_seriales", histo_vacio)
+    r = await client.post("/api/buscar/paquetes/excel", json={"seriales": ["9003860413"]})
+    assert r.status_code == 200
+    [a] = await _accesos()
+    assert a["detalle"]["modo"] == "lote_excel"
+
+
+async def test_lote_sin_llaves_responde_503(client, monkeypatch):
+    def sin_llaves(*a):
+        raise cifrado_s6.SinLlaves("no hay")
+    monkeypatch.setattr(cifrado_s6, "cargar", sin_llaves)
+    r = await client.post("/api/buscar/paquetes", json={"seriales": ["9003860413"]})
+    assert r.status_code == 503

@@ -111,7 +111,9 @@ async def buscar_paquete(
         erp_result = await db.execute(erp_stmt)
         erp_items = [_sg_to_item(r) for r in erp_result.scalars().all()]
         if desde_guias:
+            # operacion.guias tiene los 2 últimos años; histo completa lo más viejo
             histo_items = await _historico_guias(db, request, usuario, q, modo)
+            histo_items += [_histo_row_to_item(r) for r in await buscar_histo(q, "serial")]
         else:
             histo_items = [_histo_row_to_item(r) for r in await buscar_histo(q, "serial")]
 
@@ -157,13 +159,31 @@ def _normalizar_seriales(seriales: list[str]) -> list[str]:
     return list(vistos)
 
 
-async def _buscar_lote(seriales: list[str], db: AsyncSession) -> list[PaqueteLoteItem]:
+async def _buscar_lote(seriales: list[str], db: AsyncSession, request: Request, usuario: dict,
+                       modo: str = "lote") -> list[PaqueteLoteItem]:
+    """ERP primero; luego operacion.guias (al día cada 10 min, 2 últimos años); lo que siga
+    faltando, en bases_web.histo (se actualiza a las 4:00, sirve para lo más viejo)."""
     erp_rows = (
         await db.execute(select(SerialGestion).where(SerialGestion.serial.in_(seriales)))
     ).scalars().all()
     por_serial: dict[str, PaqueteItem] = {sg.serial: _sg_to_item(sg) for sg in erp_rows}
 
     faltantes = [s for s in seriales if s not in por_serial]
+    if faltantes and settings.buscar_fuente == "guias":
+        try:
+            llaves = cifrado_s6.cargar()
+        except cifrado_s6.SinLlaves:
+            raise HTTPException(status_code=503, detail="La búsqueda en el histórico no está disponible (faltan las llaves)")
+        c = await db.connection()
+        encontradas = await guias_consulta.buscar_seriales(c, llaves, faltantes)
+        await guias_consulta.registrar(c, usuario=usuario, ip=ip_de(request),
+                                       equipo=request.headers.get("user-agent"), modo=modo,
+                                       termino=f"listado de {len(seriales)}", guias=list(encontradas.values()))
+        await db.commit()
+        for serial, g in encontradas.items():
+            por_serial[serial] = _guia_to_item(g)
+        faltantes = [s for s in faltantes if s not in por_serial]
+
     if faltantes:
         # Histo puede repetir serial: quedarse con la fila de f_emi más reciente
         filas = sorted(
@@ -186,22 +206,24 @@ async def _buscar_lote(seriales: list[str], db: AsyncSession) -> list[PaqueteLot
     return items
 
 
-async def _lote_desde_request(body: BuscarLoteRequest, db: AsyncSession) -> list[PaqueteLoteItem]:
+async def _lote_desde_request(body: BuscarLoteRequest, db: AsyncSession, request: Request, usuario: dict,
+                              modo: str = "lote") -> list[PaqueteLoteItem]:
     seriales = _normalizar_seriales(body.seriales)
     if not seriales:
         raise HTTPException(status_code=422, detail="No hay seriales para buscar.")
     if len(seriales) > 1000:
         raise HTTPException(status_code=422, detail="Máximo 1000 seriales por búsqueda.")
-    return await _buscar_lote(seriales, db)
+    return await _buscar_lote(seriales, db, request, usuario, modo)
 
 
 @router.post("/paquetes", response_model=BuscarLoteResultado)
 async def buscar_paquetes_lote(
+    request: Request,
     body: BuscarLoteRequest,
     db: AsyncSession = Depends(get_db),
-    _=_auth,
+    usuario: dict = _auth,
 ):
-    items = await _lote_desde_request(body, db)
+    items = await _lote_desde_request(body, db, request, usuario, "lote")
     encontrados = sum(1 for i in items if i.encontrado)
     return BuscarLoteResultado(
         total=len(items),
@@ -219,11 +241,12 @@ _COLUMNAS_LOTE = [
 
 @router.post("/paquetes/excel")
 async def buscar_paquetes_lote_excel(
+    request: Request,
     body: BuscarLoteRequest,
     db: AsyncSession = Depends(get_db),
-    _=_auth,
+    usuario: dict = _auth,
 ):
-    items = await _lote_desde_request(body, db)
+    items = await _lote_desde_request(body, db, request, usuario, "lote_excel")
     filas = [
         {
             "Serial": i.serial_buscado,

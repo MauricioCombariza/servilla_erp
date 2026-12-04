@@ -7,6 +7,7 @@ from openpyxl import load_workbook
 from sqlalchemy import delete
 
 import app.routers.buscar as buscar_router
+from app.config import settings
 from app.database import AsyncSessionLocal
 from app.models.gestiones import SerialGestion
 
@@ -47,6 +48,8 @@ async def datos(monkeypatch):
         ]
 
     monkeypatch.setattr(buscar_router, "buscar_histo_seriales", histo_falso)
+    # Estas pruebas cubren ERP + bases_web; ERP + operacion.guias está en test_buscar_guias.py
+    monkeypatch.setattr(settings, "buscar_fuente", "bases_web")
     yield histo_pedidos
     await _limpiar()
 

@@ -88,6 +88,16 @@ async def buscar(c: AsyncConnection, llaves: Llaves, termino: str, modo: str) ->
                            f_emi=f.f_emi, cod_men=f.cod_men, estado=f.cod_esc) for f in filas]
 
 
+async def buscar_seriales(c: AsyncConnection, llaves: Llaves, seriales: list[str]) -> dict[str, GuiaEncontrada]:
+    """Guías con esos seriales EXACTOS (la búsqueda por listado), por serial. No registra."""
+    if not seriales:
+        return {}
+    filas = await c.execute(text(f"{_SELECT} WHERE serial = ANY(:seriales)"),
+                            {"version": llaves.version, "llave": llaves.cifrado, "seriales": list(seriales)})
+    return {f.serial: GuiaEncontrada(serial=f.serial, nombre=f.nombred, direccion=f.dirdes1, ciudad=f.ciudad1,
+                                     f_emi=f.f_emi, cod_men=f.cod_men, estado=f.cod_esc) for f in filas}
+
+
 async def registrar(c: AsyncConnection, *, usuario: dict, ip: str | None, equipo: str | None,
                     modo: str, termino: str, guias: list[GuiaEncontrada], canal: str = "web") -> None:
     """Deja la consulta en audit.accesos (S4). El commit es de quien llama."""
