@@ -1,7 +1,11 @@
 import { Fragment, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AlertCircle, ChevronDown, ChevronRight, Download } from "lucide-react";
-import { pendientesEntregaApi, type TipoPersonalPendientes } from "@/api/pendientesEntrega";
+import {
+  pendientesEntregaApi,
+  type PendientesEntregaRow,
+  type TipoPersonalPendientes,
+} from "@/api/pendientesEntrega";
 import { useAuthStore } from "@/store/authStore";
 import { BotonEnviarTodos, BotonEnviarUno, CeldaSeguimiento, useContactos } from "./EnvioCorreos";
 
@@ -100,6 +104,19 @@ export function PendientesEntregaPage() {
   }
 
   const personas = data?.personas ?? [];
+  // Con permiso de envío también se listan, en 0, los courier activos sin pendientes,
+  // para poder registrarles los correos de seguimiento antes de que tengan pendientes.
+  const enTabla: PendientesEntregaRow[] = conEnvio
+    ? [
+        ...personas,
+        ...[...contactos.values()]
+          .filter((c) => !personas.some((p) => p.cod_men === c.cod_men))
+          .map((c) => ({
+            cod_men: c.cod_men, nombre: c.nombre, email: null, tiene_email: false,
+            pendientes: 0, desglose_mensual: [],
+          })),
+      ]
+    : personas;
   const meses = dataMensual?.meses ?? [];
 
   return (
@@ -237,7 +254,7 @@ export function PendientesEntregaPage() {
             Error al cargar los pendientes. Verifica la conexión a la base de datos.
           </p>
         </div>
-      ) : personas.length === 0 ? (
+      ) : enTabla.length === 0 ? (
         <p className="text-sm text-gray-500">No hay pendientes de entrega en este momento.</p>
       ) : (
         <div className="border border-gray-200 rounded-xl overflow-auto">
@@ -254,13 +271,14 @@ export function PendientesEntregaPage() {
               </tr>
             </thead>
             <tbody>
-              {personas.map((p) => {
+              {enTabla.map((p) => {
                 const abierto = expandidos.has(p.cod_men);
                 return (
                   <Fragment key={p.cod_men}>
                     <tr className="border-t border-gray-100">
                       <td className="px-3 py-2">
-                        <button onClick={() => toggleExpandido(p.cod_men)} className="text-gray-400 hover:text-gray-700">
+                        <button onClick={() => toggleExpandido(p.cod_men)} disabled={p.pendientes === 0}
+                          className="text-gray-400 hover:text-gray-700 disabled:invisible">
                           {abierto ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
                         </button>
                       </td>
@@ -269,6 +287,8 @@ export function PendientesEntregaPage() {
                       <td className="px-3 py-2">
                         {p.tiene_email ? (
                           <span className="text-gray-600">{p.email}</span>
+                        ) : p.pendientes === 0 ? (
+                          <span className="text-gray-400">—</span>
                         ) : (
                           <span className="text-amber-600">⚠️ Sin email</span>
                         )}
@@ -283,12 +303,13 @@ export function PendientesEntregaPage() {
                         {conEnvio && (
                           <span className="mr-1.5">
                             <BotonEnviarUno tipo={tipo} codMen={p.cod_men} nombre={p.nombre}
-                              sinContactos={!contactos.get(p.cod_men)?.contactos.length} />
+                              sinContactos={!contactos.get(p.cod_men)?.contactos.length}
+                              sinPendientes={p.pendientes === 0} />
                           </span>
                         )}
                         <button
                           onClick={() => handleDescargar(p.cod_men, p.nombre)}
-                          disabled={descargando[p.cod_men]}
+                          disabled={descargando[p.cod_men] || p.pendientes === 0}
                           className="inline-flex items-center gap-1.5 bg-primary hover:bg-primary-hover text-white px-3 py-1.5 rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
                         >
                           <Download size={14} />

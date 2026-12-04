@@ -3,6 +3,8 @@
 Desde /pendientes-entrega (permiso pendientes_entrega_envio). Cada courier con pendientes y
 al menos un contacto recibe: resumen por mes en el cuerpo + el mismo Excel que se descarga
 en la página. Destinatarios = solo sus contactos de seguimiento (no el email del courier).
+Los courier con exactamente los mismos contactos (p.ej. Domina con 3 códigos) van en un solo
+correo: un resumen por código y un Excel adjunto por código.
 """
 from __future__ import annotations
 
@@ -57,40 +59,78 @@ async def listar_contactos(db: AsyncSession, tipo: str) -> list[dict]:
     ]
 
 
-def _cuerpo(persona: Personal, filas: list[dict]) -> tuple[str, str]:
-    desglose = calcular_desglose_mensual(filas)
-    total = len(filas)
-    nombre = html.escape(persona.nombre_completo)
-    filas_html = "".join(
-        f"<tr><td style='padding:4px 12px;border:1px solid #ddd'>{html.escape(d['mes'])}</td>"
-        f"<td style='padding:4px 12px;border:1px solid #ddd;text-align:right'>{d['pendientes']}</td></tr>"
-        for d in desglose
-    )
+_TD = "padding:4px 12px;border:1px solid #ddd"
+
+
+def _nombre_grupo(personas: list[Personal]) -> str:
+    """'Domina' si todos se llaman igual; si no, los nombres separados por coma."""
+    nombres = list(dict.fromkeys(p.nombre_completo for p in personas))
+    return ", ".join(nombres)
+
+
+def _cuerpo(grupo: list[tuple[Personal, list[dict]]]) -> tuple[str, str]:
+    """Cuerpo del correo para uno o varios courier con los mismos destinatarios:
+    una tabla por mes para cada código y el total general."""
+    hoy = date.today().isoformat()
+    total = sum(len(f) for _, f in grupo)
+    nombre = _nombre_grupo([p for p, _ in grupo])
+    codigos = ", ".join(p.codigo for p, _ in grupo)
+    etiqueta_cod = "código" if len(grupo) == 1 else "códigos"
+
+    tablas_html, tablas_txt = [], []
+    for persona, filas in grupo:
+        desglose = calcular_desglose_mensual(filas)
+        filas_html = "".join(
+            f"<tr><td style='{_TD}'>{html.escape(d['mes'])}</td>"
+            f"<td style='{_TD};text-align:right'>{d['pendientes']}</td></tr>"
+            for d in desglose
+        )
+        titulo = (
+            f"<p style='margin:12px 0 4px'><b>{html.escape(persona.nombre_completo)}</b> – código "
+            f"{html.escape(persona.codigo)}</p>" if len(grupo) > 1 else ""
+        )
+        tablas_html.append(f"""{titulo}
+  <table style="border-collapse:collapse;margin:4px 0 8px">
+    <tr style="background:#f3f4f6"><th style='{_TD};text-align:left'>Mes</th><th style='{_TD}'>Pendientes</th></tr>
+    {filas_html}
+    <tr style="font-weight:bold"><td style='{_TD}'>Total</td><td style='{_TD};text-align:right'>{len(filas)}</td></tr>
+  </table>""")
+        lineas = "\n".join(f"  {d['mes']}: {d['pendientes']}" for d in desglose)
+        encabezado = f"{persona.nombre_completo} – código {persona.codigo}\n" if len(grupo) > 1 else ""
+        tablas_txt.append(f"{encabezado}{lineas}\n  Total: {len(filas)}")
+
+    adjunto = "el archivo adjunto" if len(grupo) == 1 else "los archivos adjuntos (uno por código)"
     cuerpo_html = f"""\
 <div style="font-family:Arial,sans-serif;font-size:14px;color:#222">
   <p>Buen día,</p>
-  <p>Relacionamos los <b>{total}</b> envío(s) pendientes de entrega de <b>{nombre}</b>
-     (código {html.escape(persona.codigo)}) con corte al {date.today().isoformat()}:</p>
-  <table style="border-collapse:collapse;margin:8px 0">
-    <tr style="background:#f3f4f6"><th style='padding:4px 12px;border:1px solid #ddd;text-align:left'>Mes</th>
-        <th style='padding:4px 12px;border:1px solid #ddd'>Pendientes</th></tr>
-    {filas_html}
-    <tr style="font-weight:bold"><td style='padding:4px 12px;border:1px solid #ddd'>Total</td>
-        <td style='padding:4px 12px;border:1px solid #ddd;text-align:right'>{total}</td></tr>
-  </table>
-  <p>En el archivo adjunto está el detalle por serial. Por favor revisen el estado de cada uno y
+  <p>Relacionamos los <b>{total}</b> envío(s) pendientes de entrega de <b>{html.escape(nombre)}</b>
+     ({etiqueta_cod} {html.escape(codigos)}) con corte al {hoy}:</p>
+  {"".join(tablas_html)}
+  <p>En {adjunto} está el detalle por serial. Por favor revisen el estado de cada uno y
      respondan a este correo con la gestión realizada.</p>
   <p>Gracias,<br>Gestión Servilla</p>
 </div>"""
-    lineas = "\n".join(f"  {d['mes']}: {d['pendientes']}" for d in desglose)
     cuerpo_texto = (
-        f"Buen día,\n\nRelacionamos los {total} envío(s) pendientes de entrega de "
-        f"{persona.nombre_completo} (código {persona.codigo}) con corte al {date.today().isoformat()}:\n\n"
-        f"{lineas}\n  Total: {total}\n\nEn el archivo adjunto está el detalle por serial. Por favor "
-        "revisen el estado de cada uno y respondan a este correo con la gestión realizada.\n\n"
-        "Gracias,\nGestión Servilla\n"
+        f"Buen día,\n\nRelacionamos los {total} envío(s) pendientes de entrega de {nombre} "
+        f"({etiqueta_cod} {codigos}) con corte al {hoy}:\n\n" + "\n\n".join(tablas_txt)
+        + f"\n\nEn {adjunto} está el detalle por serial. Por favor revisen el estado de cada uno y "
+        "respondan a este correo con la gestión realizada.\n\nGracias,\nGestión Servilla\n"
     )
     return cuerpo_html, cuerpo_texto
+
+
+def _agrupar_por_destinatarios(
+    a_enviar: list[tuple[Personal, list[dict], list[str]]],
+) -> list[tuple[list[str], list[tuple[Personal, list[dict]]]]]:
+    """Un solo correo para los courier que tienen exactamente los mismos contactos
+    (p.ej. Domina con varios códigos). Conserva el orden de aparición."""
+    grupos: dict[frozenset[str], tuple[list[str], list[tuple[Personal, list[dict]]]]] = {}
+    for persona, filas, destinatarios in a_enviar:
+        clave = frozenset(d.lower() for d in destinatarios)
+        if clave not in grupos:
+            grupos[clave] = (destinatarios, [])
+        grupos[clave][1].append((persona, filas))
+    return list(grupos.values())
 
 
 async def _plan(db: AsyncSession, tipo: str, dias_corte: int, codigos: list[str] | None):
@@ -116,9 +156,11 @@ async def _plan(db: AsyncSession, tipo: str, dias_corte: int, codigos: list[str]
 
 async def preview(db: AsyncSession, tipo: str, dias_corte: int) -> dict:
     plan = await _plan(db, tipo, dias_corte, None)
+    grupos = _agrupar_por_destinatarios([(p, f, d) for p, f, d, a in plan if a == "enviar"])
     return {
         "configurado": envio_configurado(),
         "remitente": settings.correo_envio_usuario,
+        "correos": len(grupos),
         "filas": [
             {"cod_men": p.codigo, "nombre": p.nombre_completo, "pendientes": len(f),
              "destinatarios": d, "accion": a}
@@ -134,31 +176,37 @@ async def enviar(
     a_enviar = [(p, f, d) for p, f, d, a in plan if a == "enviar"]
     hoy = date.today().isoformat()
 
+    grupos = _agrupar_por_destinatarios(a_enviar)
     correos: list[Correo] = []
-    for persona, filas, destinatarios in a_enviar:
-        cuerpo_html, cuerpo_texto = _cuerpo(persona, filas)
+    for destinatarios, grupo in grupos:
+        cuerpo_html, cuerpo_texto = _cuerpo(grupo)
         correos.append(Correo(
             para=destinatarios,
-            asunto=f"Pendientes de entrega – {persona.nombre_completo} – {hoy}",
+            asunto=f"Pendientes de entrega – {_nombre_grupo([p for p, _ in grupo])} – {hoy}",
             html=cuerpo_html,
             texto=cuerpo_texto,
-            adjuntos=[Adjunto(nombre_archivo_excel(persona), construir_excel_courier(persona.nombre_completo, filas))],
+            adjuntos=[
+                Adjunto(nombre_archivo_excel(p), construir_excel_courier(p.nombre_completo, f))
+                for p, f in grupo
+            ],
         ))
 
     resultados = await asyncio.to_thread(enviar_lote, correos) if correos else []
 
     errores = []
-    for (persona, filas, destinatarios), error in zip(a_enviar, resultados):
-        db.add(EnvioPendientesCorreo(
-            usuario_id=usuario_id, personal_id=persona.id, destinatarios=", ".join(destinatarios),
-            pendientes=len(filas), estado="error" if error else "enviado", error=error,
-        ))
-        if error:
-            errores.append({"cod_men": persona.codigo, "nombre": persona.nombre_completo, "error": error})
+    for (destinatarios, grupo), error in zip(grupos, resultados):
+        for persona, filas in grupo:
+            db.add(EnvioPendientesCorreo(
+                usuario_id=usuario_id, personal_id=persona.id, destinatarios=", ".join(destinatarios),
+                pendientes=len(filas), estado="error" if error else "enviado", error=error,
+            ))
+            if error:
+                errores.append({"cod_men": persona.codigo, "nombre": persona.nombre_completo, "error": error})
     await db.commit()
 
     return {
         "enviados": sum(1 for e in resultados if e is None),
+        "couriers_enviados": sum(len(g) for (_, g), e in zip(grupos, resultados) if e is None),
         "omitidos_sin_contactos": sum(1 for *_, a in plan if a == "sin_contactos"),
         "omitidos_sin_pendientes": sum(1 for *_, a in plan if a == "sin_pendientes"),
         "errores": errores,
