@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Download, Search } from "lucide-react";
-import { buscarApi, parsearSeriales, type BuscarLoteResultado } from "@/api/buscar";
+import { buscarApi, fechaHora, parsearSeriales, type BuscarLoteResultado } from "@/api/buscar";
+import { SituacionBadge } from "./BuscarPaquetePage";
 
 const MAX_SERIALES = 1000;
 
@@ -92,7 +93,7 @@ export function BuscarLote() {
               <table className="w-full text-sm">
                 <thead>
                   <tr className="bg-gray-50 border-b border-gray-200">
-                    {["Serial", "Estado", "Tipo gestión", "Mensajero", "Planilla", "Cliente", "Fecha", "Fuente"].map((h) => (
+                    {["Serial", "Situación", "Recibido", "Entregado", "Estado", "Tipo gestión", "Mensajero", "Planilla", "Cliente", "Fecha", "Fuente"].map((h) => (
                       <th key={h} className="text-left px-4 py-3 font-medium text-gray-600">{h}</th>
                     ))}
                   </tr>
@@ -106,6 +107,9 @@ export function BuscarLote() {
                       <td className="px-4 py-2 font-mono text-xs text-gray-800">{item.serial_buscado}</td>
                       {item.encontrado ? (
                         <>
+                          <td className="px-4 py-2"><SituacionBadge situacion={item.situacion} /></td>
+                          <td className="px-4 py-2 text-xs text-gray-500">{item.recibido ? `${fechaHora(item.recibido)} · ${item.tula}` : "—"}</td>
+                          <td className="px-4 py-2 text-xs text-gray-500">{item.entregado ? fechaHora(item.entregado) : "—"}</td>
                           <td className="px-4 py-2 text-gray-700">{item.estado ?? "—"}</td>
                           <td className="px-4 py-2 text-gray-700">{item.tipo_gestion ?? "—"}</td>
                           <td className="px-4 py-2 text-gray-600">{item.cod_men ?? "—"}</td>
@@ -115,7 +119,7 @@ export function BuscarLote() {
                           <td className="px-4 py-2 text-xs text-gray-600">{item.fuente}</td>
                         </>
                       ) : (
-                        <td colSpan={7} className="px-4 py-2 text-red-600 text-xs">No encontrado en ERP ni en histórico</td>
+                        <td colSpan={10} className="px-4 py-2 text-red-600 text-xs">No encontrado: no se ha leído en tulas, ni tiene gestión, ni está en el histórico</td>
                       )}
                     </tr>
                   ))}

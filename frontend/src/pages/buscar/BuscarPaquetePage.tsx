@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Search } from "lucide-react";
-import { buscarApi, type BuscarModo, type PaqueteItem } from "@/api/buscar";
+import { buscarApi, fechaHora, type BuscarModo, type PaqueteItem } from "@/api/buscar";
 import { BuscarLote } from "./BuscarLote";
 
 const MODOS: { value: BuscarModo; label: string; placeholder: string }[] = [
@@ -25,6 +25,16 @@ function FuenteBadge({ fuente }: { fuente: string }) {
   );
 }
 
+export function SituacionBadge({ situacion }: { situacion: PaqueteItem["situacion"] }) {
+  if (!situacion) return <span className="text-gray-400">—</span>;
+  const color = {
+    Entregado: "bg-green-50 text-green-700",
+    Devuelto: "bg-orange-50 text-orange-700",
+    Recibido: "bg-sky-50 text-sky-700",
+  }[situacion];
+  return <span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${color}`}>{situacion}</span>;
+}
+
 function DetailCard({ item }: { item: PaqueteItem }) {
   return (
     <div className="mt-6 border border-gray-200 rounded-xl p-5 bg-gray-50">
@@ -41,6 +51,10 @@ function DetailCard({ item }: { item: PaqueteItem }) {
         {item.estado    && <div><span className="text-gray-500">Estado:</span> {item.estado}</div>}
         {item.planilla  && <div><span className="text-gray-500">Planilla:</span> <span className="font-mono">{item.planilla}</span></div>}
         {item.tipo_gestion && <div><span className="text-gray-500">Tipo Gestión:</span> {item.tipo_gestion}</div>}
+        <div><span className="text-gray-500">Situación:</span> <SituacionBadge situacion={item.situacion} /></div>
+        {item.recibido  && <div><span className="text-gray-500">Recibido:</span> {fechaHora(item.recibido)} · tula {item.tula}</div>}
+        {item.zona      && <div><span className="text-gray-500">Zona:</span> {item.zona}</div>}
+        {item.entregado && <div><span className="text-gray-500">Entregado:</span> {fechaHora(item.entregado)}</div>}
       </div>
     </div>
   );
@@ -150,6 +164,8 @@ export function BuscarPaquetePage() {
                   <th className="text-left px-4 py-3 font-medium text-gray-600">Ciudad</th>
                   <th className="text-left px-4 py-3 font-medium text-gray-600">Fecha</th>
                   <th className="text-left px-4 py-3 font-medium text-gray-600">Mensajero</th>
+                  <th className="text-left px-4 py-3 font-medium text-gray-600">Situación</th>
+                  <th className="text-left px-4 py-3 font-medium text-gray-600">Recibido</th>
                   <th className="text-left px-4 py-3 font-medium text-gray-600">Estado</th>
                   <th className="text-left px-4 py-3 font-medium text-gray-600">Fuente</th>
                 </tr>
@@ -163,6 +179,8 @@ export function BuscarPaquetePage() {
                     <td className="px-4 py-3 text-gray-700">{item.ciudad ?? "—"}</td>
                     <td className="px-4 py-3 text-gray-500">{item.fecha ?? "—"}</td>
                     <td className="px-4 py-3 text-gray-600">{item.cod_men ?? "—"}</td>
+                    <td className="px-4 py-3"><SituacionBadge situacion={item.situacion} /></td>
+                    <td className="px-4 py-3 text-gray-500 text-xs">{item.recibido ? fechaHora(item.recibido) : "—"}</td>
                     <td className="px-4 py-3 text-gray-700">{item.estado ?? "—"}</td>
                     <td className="px-4 py-3"><FuenteBadge fuente={item.fuente} /></td>
                   </tr>

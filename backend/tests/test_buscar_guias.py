@@ -139,3 +139,118 @@ async def test_api_con_bases_web_no_toca_operacion(client, monkeypatch):
     r = await client.get(URL, params={"q": "1023456", "modo": "cedula"})
     assert r.json()["total"] == 0
     assert await _accesos() == []
+
+
+# ── Listado de seriales (POST /api/buscar/paquetes) ─────────────────────────────
+
+async def test_lote_lee_operacion_guias_y_completa_con_histo(client, monkeypatch):
+    pedidos_histo: list[list[str]] = []
+
+    async def histo_falso(seriales):
+        pedidos_histo.append(list(seriales))
+        return [{"serial": "VIEJA-2019", "nombred": "ana", "f_emi": "2019.01.01", "cod_esc": "E"}]
+    monkeypatch.setattr(buscar_router, "buscar_histo_seriales", histo_falso)
+
+    r = await client.post("/api/buscar/paquetes", json={"seriales": ["9003860413 9003860999 VIEJA-2019 NO-EXISTE"]})
+    assert r.status_code == 200, r.text
+    d = {i["serial_buscado"]: i for i in r.json()["items"]}
+    assert d["9003860413"]["fuente"] == "Histórico" and d["9003860413"]["nombre"] == "María Pérez"
+    assert d["9003860999"]["encontrado"] and d["VIEJA-2019"]["encontrado"]
+    assert d["NO-EXISTE"]["encontrado"] is False
+    # A bases_web solo se le pregunta lo que no está en operacion.guias
+    assert pedidos_histo == [["VIEJA-2019", "NO-EXISTE"]]
+    [a] = await _accesos()
+    assert a["detalle"]["modo"] == "lote" and a["resultados"] == 2
+    assert sorted(a["detalle"]["seriales"]) == ["9003860413", "9003860999"]
+
+
+async def test_lote_excel_tambien_se_registra(client, monkeypatch):
+    async def histo_vacio(seriales):
+        return []
+    monkeypatch.setattr(buscar_router, "buscar_histo_seriales", histo_vacio)
+    r = await client.post("/api/buscar/paquetes/excel", json={"seriales": ["9003860413"]})
+    assert r.status_code == 200
+    [a] = await _accesos()
+    assert a["detalle"]["modo"] == "lote_excel"
+
+
+async def test_lote_sin_llaves_responde_503(client, monkeypatch):
+    def sin_llaves(*a):
+        raise cifrado_s6.SinLlaves("no hay")
+    monkeypatch.setattr(cifrado_s6, "cargar", sin_llaves)
+    r = await client.post("/api/buscar/paquetes", json={"seriales": ["9003860413"]})
+    assert r.status_code == 503
+
+
+# ── Lo cargado hoy en el ERP: /escaneo-tulas y /ordenes/carga-masiva ─────────────
+
+@pytest.fixture
+async def erp_actual():
+    """Un paquete leído en tula (con base de despacho), otro leído y entregado, y uno
+    leído sin estar en la base de despacho. 9003860413 también está en operacion.guias."""
+    from datetime import date as _d, datetime as _dt, timezone as _tz
+
+    from sqlalchemy import delete
+
+    from app.database import AsyncSessionLocal
+    from app.models.gestiones import SerialGestion
+    from app.models.paquetes_despacho import PaqueteDespacho
+    from app.models.tulas import Tula, TulaSerial
+
+    async def limpiar():
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(Tula).where(Tula.usuario == "test-buscar"))
+            await db.execute(delete(PaqueteDespacho).where(PaqueteDespacho.serial.like("TUL-%")))
+            await db.execute(delete(SerialGestion).where(SerialGestion.serial.in_(["TUL-2", "9003860413"])))
+            await db.commit()
+    await limpiar()
+    ahora = _dt(2026, 12, 3, 15, 30, tzinfo=_tz.utc)
+    async with AsyncSessionLocal() as db:
+        tula = Tula(codigo="BAG-77", usuario="test-buscar", fecha=_d(2026, 12, 3), estado="cerrada")
+        db.add(tula)
+        await db.flush()
+        for s in ("TUL-1", "TUL-2", "TUL-3", "9003860413"):
+            db.add(TulaSerial(tula_id=tula.id, serial=s, en_tabla=s != "TUL-3", zona="60_3", fecha_escaneo=ahora))
+        db.add(PaqueteDespacho(serial="TUL-1", nombre="ana gómez", direccion="CL 63 # 27-12", localidad="Teusaquillo",
+                               zona="60_3", f_emi=_d(2026, 12, 3)))
+        db.add(PaqueteDespacho(serial="TUL-2", nombre="luis", direccion="CL 64 # 20-11", zona="60_1",
+                               f_emi=_d(2026, 12, 3)))
+        for s, tipo in (("TUL-2", "Entrega"), ("9003860413", "Devolucion")):
+            db.add(SerialGestion(serial=s, f_emi=_d(2026, 12, 3), f_esc=_d(2026, 12, 4), planilla="PL9", cod_men="9999",
+                                 tipo_gestion=tipo, estado="pendiente", fecha_entrega=ahora if tipo == "Entrega" else None,
+                                 fecha_creacion=ahora, fecha_modificacion=ahora))
+        await db.commit()
+    yield
+    await limpiar()
+
+
+async def test_lote_muestra_recepcion_y_entrega(client, erp_actual, monkeypatch):
+    async def histo_vacio(seriales):
+        return []
+    monkeypatch.setattr(buscar_router, "buscar_histo_seriales", histo_vacio)
+    r = await client.post("/api/buscar/paquetes", json={"seriales": ["TUL-1 TUL-2 TUL-3 9003860413 NADA"]})
+    assert r.status_code == 200, r.text
+    d = {i["serial_buscado"]: i for i in r.json()["items"]}
+    # Leído en tula, en la base de despacho, sin gestión: recibido
+    assert d["TUL-1"]["situacion"] == "Recibido" and d["TUL-1"]["tula"] == "BAG-77"
+    assert d["TUL-1"]["recibido"].startswith("2026-12-03T15:30") and d["TUL-1"]["nombre"] == "Ana Gómez"
+    # Con gestión de entrega: entregado, con la fecha, y el nombre sale de la base de despacho
+    assert d["TUL-2"]["situacion"] == "Entregado" and d["TUL-2"]["entregado"].startswith("2026-12-03")
+    assert d["TUL-2"]["nombre"] == "Luis" and d["TUL-2"]["planilla"] == "PL9"
+    # Leído en tula aunque no esté en ninguna base: se encuentra
+    assert d["TUL-3"]["encontrado"] and d["TUL-3"]["situacion"] == "Recibido"
+    # Devuelto en el ERP; el nombre lo completa operacion.guias
+    assert d["9003860413"]["situacion"] == "Devuelto" and d["9003860413"]["nombre"] == "María Pérez"
+    assert d["NADA"]["encontrado"] is False
+
+
+async def test_serial_encuentra_lo_leido_en_tulas(client, erp_actual):
+    r = await client.get(URL, params={"q": "TUL-", "modo": "serial"})
+    assert r.status_code == 200, r.text
+    d = {i["clave"]: i for i in r.json()["items"]}
+    assert set(d) == {"TUL-1", "TUL-2", "TUL-3"}
+    assert d["TUL-2"]["situacion"] == "Entregado" and d["TUL-1"]["situacion"] == "Recibido"
+    r = await client.get(URL, params={"q": "9003860413", "modo": "serial"})
+    [g] = r.json()["items"]
+    assert g["fuente"] == "ERP" and g["situacion"] == "Devuelto" and g["tula"] == "BAG-77"
+    assert g["nombre"] == "María Pérez"  # completado desde operacion.guias

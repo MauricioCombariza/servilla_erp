@@ -14,6 +14,13 @@ class PaqueteItem(BaseModel):
     cliente: str | None = None
     planilla: str | None = None
     tipo_gestion: str | None = None
+    # Recepción en /escaneo-tulas (tula_seriales) y gestión de /ordenes/carga-masiva
+    # (seriales_gestion): "Entregado", "Devuelto", "Recibido" o None si solo está en el histórico
+    situacion: str | None = None
+    recibido: str | None = None      # fecha y hora del último escaneo en una tula
+    tula: str | None = None
+    zona: str | None = None
+    entregado: str | None = None     # fecha y hora de entrega (informe Delivered de iMile)
 
 
 class BuscarResultado(BaseModel):
