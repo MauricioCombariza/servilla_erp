@@ -4,6 +4,10 @@ version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.111",
+    # FastAPI >=0.165 trae telemetría que llama a opentelemetry _logs.get_logger con la firma
+    # anterior; opentelemetry-api 1.46 (2026-12) la cambió y toda petición da TypeError.
+    # Quitar el tope cuando FastAPI lo corrija. Producción corre 1.45.2.
+    "opentelemetry-api<1.46",
     "uvicorn[standard]>=0.29",
     "sqlalchemy[asyncio]>=2.0",
     "asyncpg>=0.29",
