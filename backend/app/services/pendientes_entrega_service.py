@@ -121,7 +121,7 @@ def calcular_desglose_planillas(rows: list[dict]) -> list[dict]:
 
 
 async def get_pendientes_agrupados(
-    db: AsyncSession, tipo_personal: str, dias_corte: int = 60,
+    db: AsyncSession, tipo_personal: str, dias_corte: int = 90,
 ) -> list[tuple[Personal, list[dict]]]:
     """(persona, filas de pendientes) de cada persona activa del tipo, en una sola consulta a histo.
     Incluye a quienes no tienen pendientes (lista vacía)."""
@@ -136,7 +136,7 @@ async def get_pendientes_agrupados(
 
 
 async def get_pendientes_por_personal(
-    db: AsyncSession, tipo_personal: str, dias_corte: int = 60,
+    db: AsyncSession, tipo_personal: str, dias_corte: int = 90,
 ) -> list[dict]:
     resultado = []
     for persona, filas in await get_pendientes_agrupados(db, tipo_personal, dias_corte):
@@ -155,7 +155,7 @@ async def get_pendientes_por_personal(
     return resultado
 
 
-async def get_resumen_mensual(db: AsyncSession, dias_corte: int = 60) -> list[dict]:
+async def get_resumen_mensual(db: AsyncSession, dias_corte: int = 90) -> list[dict]:
     """Total de pendientes por mes, combinando courier_externo + mensajero."""
     por_tipo = await _get_personal_activo_todos(db)
     codigos_map: dict[int, Personal] = {}
@@ -194,7 +194,7 @@ async def get_resumen_mensual(db: AsyncSession, dias_corte: int = 60) -> list[di
     return resultado
 
 
-async def get_pendientes_mes(db: AsyncSession, anomes: str, dias_corte: int = 60) -> list[dict]:
+async def get_pendientes_mes(db: AsyncSession, anomes: str, dias_corte: int = 90) -> list[dict]:
     """Pendientes de un mes específico, combinando courier_externo + mensajero."""
     por_tipo = await _get_personal_activo_todos(db)
     codigos_map: dict[int, Personal] = {}
@@ -221,7 +221,7 @@ async def get_pendientes_mes(db: AsyncSession, anomes: str, dias_corte: int = 60
 
 
 async def get_pendientes_courier_individual(
-    db: AsyncSession, codigo: str, tipo_personal: str, dias_corte: int = 60,
+    db: AsyncSession, codigo: str, tipo_personal: str, dias_corte: int = 90,
 ) -> tuple[Personal, list[dict]] | None:
     result = await db.execute(
         select(Personal).where(

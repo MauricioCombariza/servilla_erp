@@ -330,7 +330,7 @@ def _fetch_pendientes_courier_sync(codigos: list[int], corte: str) -> list[dict]
         return []
 
 
-async def fetch_pendientes_courier(codigos: list[int], dias_corte: int = 60) -> list[dict]:
+async def fetch_pendientes_courier(codigos: list[int], dias_corte: int = 90) -> list[dict]:
     corte = (date.today() - timedelta(days=dias_corte)).strftime("%Y.%m.%d")
     return await asyncio.to_thread(_fetch_pendientes_courier_sync, codigos, corte)
 
