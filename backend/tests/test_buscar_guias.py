@@ -161,6 +161,7 @@ async def test_lote_lee_operacion_guias_y_completa_con_histo(client, monkeypatch
     assert pedidos_histo == [["VIEJA-2019", "NO-EXISTE"]]
     [a] = await _accesos()
     assert a["detalle"]["modo"] == "lote" and a["resultados"] == 2
+    assert a["detalle"]["termino"].startswith("listado de ")
     assert sorted(a["detalle"]["seriales"]) == ["9003860413", "9003860999"]
 
 
