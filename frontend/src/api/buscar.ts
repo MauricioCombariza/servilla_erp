@@ -21,9 +21,33 @@ export interface BuscarResultado {
   items: PaqueteItem[];
 }
 
-export type BuscarModo = "serial" | "nombre" | "telefono";
+export interface PaqueteLoteItem extends Omit<PaqueteItem, "fuente"> {
+  fuente: "Histórico" | "ERP" | "—";
+  serial_buscado: string;
+  encontrado: boolean;
+}
+
+export interface BuscarLoteResultado {
+  total: number;
+  encontrados: number;
+  no_encontrados: number;
+  items: PaqueteLoteItem[];
+}
+
+export type BuscarModo = "serial" | "lote" | "nombre" | "telefono";
+
+/** Separa un texto pegado (líneas, comas, espacios, tabs) en seriales únicos. */
+export function parsearSeriales(texto: string): string[] {
+  return [...new Set(texto.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean))];
+}
 
 export const buscarApi = {
   buscarPaquete: (q: string, modo: BuscarModo) =>
     api.get<BuscarResultado>("/buscar/paquete", { params: { q, modo } }),
+
+  buscarLote: (seriales: string[]) =>
+    api.post<BuscarLoteResultado>("/buscar/paquetes", { seriales }),
+
+  descargarLoteExcel: (seriales: string[]) =>
+    api.post("/buscar/paquetes/excel", { seriales }, { responseType: "blob" }),
 };

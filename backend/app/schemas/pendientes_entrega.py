@@ -1,4 +1,6 @@
-from pydantic import BaseModel
+from typing import Literal
+
+from pydantic import BaseModel, Field
 
 
 class DesgloseMesRow(BaseModel):
@@ -38,3 +40,59 @@ class ResumenMensualRow(BaseModel):
 class ResumenMensualResponse(BaseModel):
     corte_desde: str
     meses: list[ResumenMensualRow]
+
+
+# ── Contactos de seguimiento y envío de correos (migración 068) ───────────────
+
+_EMAIL_RE = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
+
+
+class ContactoSeguimientoCreate(BaseModel):
+    nombre: str | None = Field(default=None, max_length=120)
+    email: str = Field(min_length=5, max_length=150, pattern=_EMAIL_RE)
+
+
+class ContactoSeguimientoRead(BaseModel):
+    id: int
+    nombre: str | None
+    email: str
+
+
+class ContactosCourier(BaseModel):
+    personal_id: int
+    cod_men: str
+    nombre: str
+    contactos: list[ContactoSeguimientoRead]
+
+
+class EnvioPreviewRow(BaseModel):
+    cod_men: str
+    nombre: str
+    pendientes: int
+    destinatarios: list[str]
+    accion: Literal["enviar", "sin_contactos", "sin_pendientes"]
+
+
+class EnvioPreview(BaseModel):
+    configurado: bool
+    remitente: str
+    filas: list[EnvioPreviewRow]
+
+
+class EnvioRequest(BaseModel):
+    tipo: Literal["courier_externo", "mensajero"] = "courier_externo"
+    codigos: list[str] | None = Field(default=None, max_length=500)
+    dias_corte: int = Field(default=60, ge=1, le=365)
+
+
+class EnvioError(BaseModel):
+    cod_men: str
+    nombre: str
+    error: str
+
+
+class EnvioResultado(BaseModel):
+    enviados: int
+    omitidos_sin_contactos: int
+    omitidos_sin_pendientes: int
+    errores: list[EnvioError]

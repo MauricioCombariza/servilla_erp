@@ -41,6 +41,40 @@ export interface ResumenMensualResponse {
   meses: ResumenMensualRow[];
 }
 
+export interface ContactoSeguimiento {
+  id: number;
+  nombre: string | null;
+  email: string;
+}
+
+export interface ContactosCourier {
+  personal_id: number;
+  cod_men: string;
+  nombre: string;
+  contactos: ContactoSeguimiento[];
+}
+
+export interface EnvioPreviewRow {
+  cod_men: string;
+  nombre: string;
+  pendientes: number;
+  destinatarios: string[];
+  accion: "enviar" | "sin_contactos" | "sin_pendientes";
+}
+
+export interface EnvioPreview {
+  configurado: boolean;
+  remitente: string;
+  filas: EnvioPreviewRow[];
+}
+
+export interface EnvioResultado {
+  enviados: number;
+  omitidos_sin_contactos: number;
+  omitidos_sin_pendientes: number;
+  errores: { cod_men: string; nombre: string; error: string }[];
+}
+
 export const pendientesEntregaApi = {
   resumen: (tipo: TipoPersonalPendientes, diasCorte = 60) =>
     api.get<PendientesEntregaResumen>("/pendientes-entrega/resumen", {
@@ -63,4 +97,18 @@ export const pendientesEntregaApi = {
       params: { anomes, dias_corte: diasCorte },
       responseType: "blob",
     }),
+
+  contactos: (tipo: TipoPersonalPendientes) =>
+    api.get<ContactosCourier[]>("/pendientes-entrega/contactos", { params: { tipo } }),
+
+  agregarContacto: (personalId: number, email: string, nombre: string | null) =>
+    api.post<ContactoSeguimiento>(`/pendientes-entrega/personal/${personalId}/contactos`, { email, nombre }),
+
+  borrarContacto: (id: number) => api.delete(`/pendientes-entrega/contactos/${id}`),
+
+  previewEnvio: (tipo: TipoPersonalPendientes) =>
+    api.get<EnvioPreview>("/pendientes-entrega/envio/preview", { params: { tipo } }),
+
+  enviar: (tipo: TipoPersonalPendientes, codigos?: string[]) =>
+    api.post<EnvioResultado>("/pendientes-entrega/envio", { tipo, codigos }),
 };

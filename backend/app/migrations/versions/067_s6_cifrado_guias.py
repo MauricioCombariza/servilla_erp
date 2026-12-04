@@ -10,7 +10,7 @@ Diseño aprobado por el Comité de Seguridad el 2026-12-03.
   y recifra todo.
 
 Las columnas en claro (nombred, identdes, dirdes1, dir_ori, teled1) NO se borran aquí: el ETL
-nuevo las deja en NULL al reescribir cada fila. Se quitan en la 068, cuando el cifrado esté
+nuevo las deja en NULL al reescribir cada fila. Se quitan en la 069, cuando el cifrado esté
 verificado en producción. La fuente sigue siendo legacy.*, así que no se pierde nada.
 
 Las llaves no pasan por aquí: viven en /root/servilla_llaves del VPS y llegan al backend como

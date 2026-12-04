@@ -247,6 +247,43 @@ async def buscar_histo(termino: str, modo: str) -> list[dict]:
     return []
 
 
+_LOTE_HISTO = 500
+
+
+def _buscar_histo_seriales_sync(seriales: list[str]) -> list[dict]:
+    """Filas de histo para una lista de seriales EXACTOS (en bloques de 500)."""
+    dsn = _parse_dsn()
+    if not dsn or not seriales:
+        return []
+    filas: list[dict] = []
+    try:
+        conn = pymysql.connect(
+            **dsn,
+            cursorclass=pymysql.cursors.DictCursor,
+            connect_timeout=5,
+            read_timeout=30,
+        )
+        with conn:
+            with conn.cursor() as cur:
+                for i in range(0, len(seriales), _LOTE_HISTO):
+                    bloque = seriales[i:i + _LOTE_HISTO]
+                    marcas = ", ".join(["%s"] * len(bloque))
+                    cur.execute(
+                        "SELECT serial, nombred, dirdes1, ciudad1, f_emi, cod_men, cod_esc "
+                        f"FROM histo WHERE serial IN ({marcas})",
+                        tuple(bloque),
+                    )
+                    filas.extend(cur.fetchall())
+        return filas
+    except Exception as exc:
+        logger.error("Error buscando lote de seriales en bases_web.histo: %s", exc)
+        return filas
+
+
+async def buscar_histo_seriales(seriales: list[str]) -> list[dict]:
+    return await asyncio.to_thread(_buscar_histo_seriales_sync, seriales)
+
+
 def _fetch_pendientes_courier_sync(codigos: list[int], corte: str) -> list[dict]:
     """
     Retorna filas de bases_web.histo consideradas 'pendientes de entrega' para

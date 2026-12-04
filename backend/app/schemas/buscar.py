@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class PaqueteItem(BaseModel):
@@ -21,3 +21,19 @@ class BuscarResultado(BaseModel):
     historico: int
     erp: int
     items: list[PaqueteItem]
+
+
+class BuscarLoteRequest(BaseModel):
+    seriales: list[str] = Field(min_length=1, max_length=1000)
+
+
+class PaqueteLoteItem(PaqueteItem):
+    serial_buscado: str
+    encontrado: bool = True
+
+
+class BuscarLoteResultado(BaseModel):
+    total: int
+    encontrados: int
+    no_encontrados: int
+    items: list[PaqueteLoteItem]

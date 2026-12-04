@@ -31,6 +31,7 @@ PAGE_CATALOG: list[PageDef] = [
     PageDef("imagenes", "Imágenes de Guía", "/imagenes"),
     PageDef("direcciones", "Ajuste Direcciones", "/direcciones"),
     PageDef("pendientes_entrega", "Pendientes Entrega", "/pendientes-entrega"),
+    PageDef("pendientes_entrega_envio", "Pendientes Entrega · Enviar correos", "/pendientes-entrega"),
     PageDef("devoluciones", "Devoluciones", "/devoluciones"),
     PageDef("devoluciones_scan", "Escaneo Devoluciones", "/escaneo-devoluciones"),
     PageDef("escaneo_carryt", "Escaneo Carryt", "/escaneo-carryt"),

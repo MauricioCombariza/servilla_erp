@@ -54,6 +54,15 @@ class Settings(BaseSettings):
     # Si el principal está saturado (503/429) o retirado (404), se prueban estos en orden
     gemini_modelos_respaldo: str = "gemini-3.5-flash,gemini-3.5-flash-lite"
 
+    # Envío de correos (app/services/correo_envio.py) por SMTP de Google Workspace con
+    # contraseña de aplicación. Hoy lo usa /pendientes-entrega para mandar los pendientes a
+    # los contactos de seguimiento de cada courier. Clave vacía = envío apagado.
+    correo_envio_usuario: str = "gestion@servilla.com.co"
+    correo_envio_pass: str = ""
+    correo_envio_nombre: str = "Servilla - Gestión"
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: int = 587
+
     allowed_origins: str = "http://localhost:5173"
     environment: str = "development"
 

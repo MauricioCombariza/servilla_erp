@@ -1,14 +1,24 @@
 import asyncio
 
-from fastapi import APIRouter, Depends, Query
+import re
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import require_page
 from app.database import get_db
 from app.models.gestiones import SerialGestion
-from app.schemas.buscar import BuscarResultado, PaqueteItem
-from app.services.bases_web import buscar_histo
+from app.schemas.buscar import (
+    BuscarLoteRequest,
+    BuscarLoteResultado,
+    BuscarResultado,
+    PaqueteItem,
+    PaqueteLoteItem,
+)
+from app.services.bases_web import buscar_histo, buscar_histo_seriales
+from app.services.excel_utils import construir_excel
 
 router = APIRouter(prefix="/api/buscar", tags=["buscar"])
 _auth = Depends(require_page("buscar"))
@@ -109,4 +119,111 @@ async def buscar_paquete(
         historico=n_historico,
         erp=n_erp,
         items=items,
+    )
+
+
+# ── Búsqueda por lote ─────────────────────────────────────────────────────────
+
+def _normalizar_seriales(seriales: list[str]) -> list[str]:
+    """Separa por espacios/comas/; , quita vacíos y duplicados conservando el orden."""
+    vistos: dict[str, None] = {}
+    for s in seriales:
+        for parte in re.split(r"[\s,;]+", s or ""):
+            if parte:
+                vistos.setdefault(parte, None)
+    return list(vistos)
+
+
+async def _buscar_lote(seriales: list[str], db: AsyncSession) -> list[PaqueteLoteItem]:
+    erp_rows = (
+        await db.execute(select(SerialGestion).where(SerialGestion.serial.in_(seriales)))
+    ).scalars().all()
+    por_serial: dict[str, PaqueteItem] = {sg.serial: _sg_to_item(sg) for sg in erp_rows}
+
+    faltantes = [s for s in seriales if s not in por_serial]
+    if faltantes:
+        # Histo puede repetir serial: quedarse con la fila de f_emi más reciente
+        filas = sorted(
+            await buscar_histo_seriales(faltantes),
+            key=lambda r: str(r.get("f_emi") or ""),
+        )
+        pedidos = set(faltantes)
+        for fila in filas:  # orden ascendente: la última asignación es la más reciente
+            clave = str(fila.get("serial") or "").strip()
+            if clave in pedidos:
+                por_serial[clave] = _histo_row_to_item(fila)
+
+    items: list[PaqueteLoteItem] = []
+    for s in seriales:
+        item = por_serial.get(s)
+        if item is None:
+            items.append(PaqueteLoteItem(clave=s, fuente="—", serial_buscado=s, encontrado=False))
+        else:
+            items.append(PaqueteLoteItem(**item.model_dump(), serial_buscado=s, encontrado=True))
+    return items
+
+
+async def _lote_desde_request(body: BuscarLoteRequest, db: AsyncSession) -> list[PaqueteLoteItem]:
+    seriales = _normalizar_seriales(body.seriales)
+    if not seriales:
+        raise HTTPException(status_code=422, detail="No hay seriales para buscar.")
+    if len(seriales) > 1000:
+        raise HTTPException(status_code=422, detail="Máximo 1000 seriales por búsqueda.")
+    return await _buscar_lote(seriales, db)
+
+
+@router.post("/paquetes", response_model=BuscarLoteResultado)
+async def buscar_paquetes_lote(
+    body: BuscarLoteRequest,
+    db: AsyncSession = Depends(get_db),
+    _=_auth,
+):
+    items = await _lote_desde_request(body, db)
+    encontrados = sum(1 for i in items if i.encontrado)
+    return BuscarLoteResultado(
+        total=len(items),
+        encontrados=encontrados,
+        no_encontrados=len(items) - encontrados,
+        items=items,
+    )
+
+
+_COLUMNAS_LOTE = [
+    "Serial", "Encontrado", "Fuente", "Estado", "Tipo gestión", "Mensajero",
+    "Planilla", "Cliente", "Fecha", "Ciudad", "Nombre", "Dirección",
+]
+
+
+@router.post("/paquetes/excel")
+async def buscar_paquetes_lote_excel(
+    body: BuscarLoteRequest,
+    db: AsyncSession = Depends(get_db),
+    _=_auth,
+):
+    items = await _lote_desde_request(body, db)
+    filas = [
+        {
+            "Serial": i.serial_buscado,
+            "Encontrado": "Sí" if i.encontrado else "No",
+            "Fuente": i.fuente if i.encontrado else "",
+            "Estado": i.estado or "",
+            "Tipo gestión": i.tipo_gestion or "",
+            "Mensajero": i.cod_men or "",
+            "Planilla": i.planilla or "",
+            "Cliente": i.cliente or "",
+            "Fecha": i.fecha or "",
+            "Ciudad": i.ciudad or "",
+            "Nombre": i.nombre or "",
+            "Dirección": i.direccion or "",
+        }
+        for i in items
+    ]
+    contenido = construir_excel(
+        "Gestión actual de seriales", _COLUMNAS_LOTE, filas,
+        [22, 11, 11, 14, 13, 26, 14, 22, 12, 18, 26, 30],
+    )
+    return Response(
+        content=contenido,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="gestion_seriales.xlsx"'},
     )
