@@ -8,6 +8,7 @@ const MODOS: { value: BuscarModo; label: string; placeholder: string }[] = [
   { value: "serial",   label: "Número de Guía / Serial", placeholder: "Ej: 9003860413" },
   { value: "lote",     label: "Listado de Seriales",      placeholder: "" },
   { value: "nombre",   label: "Nombre del Destinatario",  placeholder: "Ej: amanda valbuena  /  valbuena leon" },
+  { value: "cedula",   label: "Cédula / Identificación", placeholder: "Ej: 1023456789" },
   { value: "telefono", label: "Teléfono",                 placeholder: "Ej: 3001234567" },
 ];
 
@@ -95,10 +96,9 @@ export function BuscarPaquetePage() {
         ))}
       </div>
 
-      {modo === "telefono" && (
-        <div className="mb-4 px-4 py-3 bg-yellow-50 border border-yellow-200 rounded-lg text-sm text-yellow-800">
-          La búsqueda por teléfono solo aplica a la base iMile activa, que no está conectada al ERP.
-          Usa el Streamlit para buscar por teléfono.
+      {(modo === "cedula" || modo === "telefono") && (
+        <div className="mb-4 px-4 py-3 bg-blue-50 border border-blue-200 rounded-lg text-sm text-blue-800">
+          Busca el número completo en el histórico de guías (no sirven pedazos). Cada consulta queda registrada.
         </div>
       )}
 
@@ -112,13 +112,12 @@ export function BuscarPaquetePage() {
             value={input}
             onChange={(e) => setInput(e.target.value)}
             placeholder={placeholder}
-            disabled={modo === "telefono"}
             className="w-full pl-9 pr-4 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-primary outline-none disabled:bg-gray-100 disabled:text-gray-400"
           />
         </div>
         <button
           type="submit"
-          disabled={input.trim().length < 2 || modo === "telefono"}
+          disabled={input.trim().length < 2}
           className="px-4 py-2 bg-primary text-white text-sm font-medium rounded-lg disabled:opacity-50 hover:bg-primary/90 transition-colors"
         >
           Buscar

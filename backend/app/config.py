@@ -94,6 +94,10 @@ class Settings(BaseSettings):
     # no corre (no escribe nada en claro).
     s6_llave_archivo: str = "/run/secrets/s6_llave"
     s6_indice_archivo: str = "/run/secrets/s6_indice"
+    # Pantalla de buscar (paso 7 de la Ola 1): "guias" lee operacion.guias (serial, cédula y
+    # teléfono); "bases_web" vuelve a la consulta vieja al MariaDB del WEB sin desplegar código.
+    # La búsqueda por nombre sigue en bases_web con cualquiera de los dos valores.
+    buscar_fuente: str = "guias"
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
