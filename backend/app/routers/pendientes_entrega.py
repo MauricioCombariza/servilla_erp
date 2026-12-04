@@ -26,6 +26,7 @@ from app.services.correo_envio import CorreoNoConfigurado
 from app.services.pendientes_entrega_service import (
     construir_excel_courier,
     construir_excel_mensual,
+    dias_corte_tipo,
     get_pendientes_courier_individual,
     get_pendientes_mes,
     get_pendientes_por_personal,
@@ -45,30 +46,32 @@ TipoPersonalPendientes = Literal["courier_externo", "mensajero"]
 @router.get("/resumen", response_model=PendientesEntregaResumen)
 async def get_resumen(
     tipo: TipoPersonalPendientes = Query(...),
-    dias_corte: int = Query(default=60, ge=1, le=365),
+    dias_corte: int | None = Query(default=None, ge=1, le=365),
     db: AsyncSession = Depends(get_db),
     _=_auth,
 ):
     personas = await get_pendientes_por_personal(db, tipo, dias_corte)
-    corte_desde = (date.today() - timedelta(days=dias_corte)).isoformat()
+    corte_desde = (date.today() - timedelta(days=dias_corte_tipo(tipo, dias_corte))).isoformat()
     return PendientesEntregaResumen(tipo_personal=tipo, corte_desde=corte_desde, personas=personas)
 
 
 @router.get("/resumen-mensual", response_model=ResumenMensualResponse)
 async def get_resumen_mensual_endpoint(
-    dias_corte: int = Query(default=60, ge=1, le=365),
+    dias_corte: int | None = Query(default=None, ge=1, le=365),
     db: AsyncSession = Depends(get_db),
     _=_auth,
 ):
     meses = await get_resumen_mensual(db, dias_corte)
-    corte_desde = (date.today() - timedelta(days=dias_corte)).isoformat()
+    # Corte más largo (courier externo); los mensajeros se recortan a su propio corte
+    dias = max(dias_corte_tipo(t, dias_corte) for t in ("courier_externo", "mensajero"))
+    corte_desde = (date.today() - timedelta(days=dias)).isoformat()
     return ResumenMensualResponse(corte_desde=corte_desde, meses=meses)
 
 
 @router.get("/excel-mensual")
 async def descargar_excel_mensual(
     anomes: str = Query(..., pattern=r"^\d{4}\.\d{2}$"),
-    dias_corte: int = Query(default=60, ge=1, le=365),
+    dias_corte: int | None = Query(default=None, ge=1, le=365),
     db: AsyncSession = Depends(get_db),
     _=_auth,
 ):
@@ -140,7 +143,7 @@ async def borrar_contacto(
 @router.get("/envio/preview", response_model=EnvioPreview)
 async def preview_envio(
     tipo: TipoPersonalPendientes = Query(default="courier_externo"),
-    dias_corte: int = Query(default=60, ge=1, le=365),
+    dias_corte: int | None = Query(default=None, ge=1, le=365),
     db: AsyncSession = Depends(get_db),
     _=Depends(_envio),
 ):
@@ -176,7 +179,7 @@ async def enviar_correos(
 async def descargar_excel(
     codigo: str,
     tipo: TipoPersonalPendientes = Query(...),
-    dias_corte: int = Query(default=60, ge=1, le=365),
+    dias_corte: int | None = Query(default=None, ge=1, le=365),
     db: AsyncSession = Depends(get_db),
     _=_auth,
 ):

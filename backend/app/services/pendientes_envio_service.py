@@ -133,7 +133,7 @@ def _agrupar_por_destinatarios(
     return list(grupos.values())
 
 
-async def _plan(db: AsyncSession, tipo: str, dias_corte: int, codigos: list[str] | None):
+async def _plan(db: AsyncSession, tipo: str, dias_corte: int | None, codigos: list[str] | None):
     """[(persona, filas, destinatarios, accion)] para los courier seleccionados."""
     agrupados = await get_pendientes_agrupados(db, tipo, dias_corte)
     if codigos is not None:
@@ -154,7 +154,7 @@ async def _plan(db: AsyncSession, tipo: str, dias_corte: int, codigos: list[str]
     return plan
 
 
-async def preview(db: AsyncSession, tipo: str, dias_corte: int) -> dict:
+async def preview(db: AsyncSession, tipo: str, dias_corte: int | None) -> dict:
     plan = await _plan(db, tipo, dias_corte, None)
     grupos = _agrupar_por_destinatarios([(p, f, d) for p, f, d, a in plan if a == "enviar"])
     return {
@@ -170,7 +170,7 @@ async def preview(db: AsyncSession, tipo: str, dias_corte: int) -> dict:
 
 
 async def enviar(
-    db: AsyncSession, tipo: str, dias_corte: int, codigos: list[str] | None, usuario_id: int | None,
+    db: AsyncSession, tipo: str, dias_corte: int | None, codigos: list[str] | None, usuario_id: int | None,
 ) -> dict:
     plan = await _plan(db, tipo, dias_corte, codigos)
     a_enviar = [(p, f, d) for p, f, d, a in plan if a == "enviar"]

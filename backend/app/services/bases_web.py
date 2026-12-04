@@ -25,6 +25,11 @@ logger = logging.getLogger(__name__)
 PENDIENTES_ORDEN_INICIO = 122000
 PENDIENTES_ORDEN_FIN = 128000
 
+# Días hacia atrás (por f_emi) que entran al reporte de pendientes de entrega y al correo de
+# pendientes, según el tipo de personal. Courier externo pasó de 60 a 180 (2026-12-04, pedido
+# de operación: no dejar por fuera envíos viejos sin cerrar); mensajeros siguen en 60.
+PENDIENTES_DIAS_CORTE: dict[str, int] = {"courier_externo": 180, "mensajero": 60}
+
 
 def _parse_dsn() -> dict:
     """Extrae los parámetros de conexión desde settings.bases_web_url.
