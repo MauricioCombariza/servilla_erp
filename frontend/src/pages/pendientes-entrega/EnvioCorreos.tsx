@@ -4,6 +4,7 @@ import { Mail, Pencil, Trash2, X } from "lucide-react";
 import {
   pendientesEntregaApi,
   type ContactosCourier,
+  type EnvioPreviewRow,
   type EnvioResultado,
   type TipoPersonalPendientes,
 } from "@/api/pendientesEntrega";
@@ -141,22 +142,45 @@ function ResumenEnvio({ r }: { r: EnvioResultado }) {
   );
 }
 
-/** Botón "Enviar correo a todos los courier" con confirmación previa. */
+/** Correos que saldrían: los courier con exactamente los mismos contactos van en uno solo
+ *  (misma regla que el backend: sin importar orden ni mayúsculas). */
+function contarCorreos(filas: EnvioPreviewRow[]): number {
+  return new Set(filas.map((f) => [...f.destinatarios].map((d) => d.toLowerCase()).sort().join("|"))).size;
+}
+
+/** Botón "Enviar correo a todos los courier": vista previa, elegir cuáles se envían y envío masivo. */
 export function BotonEnviarTodos({ tipo }: { tipo: TipoPersonalPendientes }) {
   const [abierto, setAbierto] = useState(false);
+  // Se guardan los NO elegidos: al abrir, todos los que se pueden enviar quedan marcados
+  const [excluidos, setExcluidos] = useState<Set<string>>(new Set());
   const preview = useQuery({
     queryKey: ["pendientes-envio-preview", tipo],
     queryFn: () => pendientesEntregaApi.previewEnvio(tipo).then((r) => r.data),
     enabled: abierto,
     staleTime: 0,
   });
+  const filas = preview.data?.filas ?? [];
+  const enviables = filas.filter((f) => f.accion === "enviar");
+  const elegidos = enviables.filter((f) => !excluidos.has(f.cod_men));
+  const nCorreos = contarCorreos(elegidos);
+
   const envio = useMutation({
-    mutationFn: () => pendientesEntregaApi.enviar(tipo).then((r) => r.data),
+    mutationFn: (codigos: string[]) => pendientesEntregaApi.enviar(tipo, codigos).then((r) => r.data),
   });
 
-  const filas = preview.data?.filas ?? [];
-  const aEnviar = filas.filter((f) => f.accion === "enviar");
-  const nCorreos = preview.data?.correos ?? 0;
+  function alternar(cod: string) {
+    setExcluidos((prev) => {
+      const next = new Set(prev);
+      if (next.has(cod)) next.delete(cod);
+      else next.add(cod);
+      return next;
+    });
+  }
+
+  function abrir() {
+    setExcluidos(new Set());
+    setAbierto(true);
+  }
 
   function cerrar() {
     if (envio.isPending) return;
@@ -167,7 +191,7 @@ export function BotonEnviarTodos({ tipo }: { tipo: TipoPersonalPendientes }) {
   return (
     <>
       <button
-        onClick={() => setAbierto(true)}
+        onClick={abrir}
         className="inline-flex items-center gap-1.5 bg-primary hover:bg-primary-hover text-white px-3 py-1.5 rounded-lg text-sm font-medium"
       >
         <Mail size={15} /> Enviar correo a todos los courier
@@ -187,15 +211,24 @@ export function BotonEnviarTodos({ tipo }: { tipo: TipoPersonalPendientes }) {
                 </p>
               )}
               <p className="text-sm text-gray-600 mb-3">
-                Desde <b>{preview.data?.remitente}</b> se enviarán <b>{nCorreos}</b> correo(s) para{" "}
-                <b>{aEnviar.length}</b> courier, con el resumen por mes y el Excel de pendientes. Los courier que
-                tienen los mismos contactos (por ejemplo, varios códigos de una misma empresa) van en un solo correo
-                con un Excel por código.
+                Marca los courier a los que quieres enviar. Desde <b>{preview.data?.remitente}</b> se enviarán{" "}
+                <b>{nCorreos}</b> correo(s) para <b>{elegidos.length}</b> de {enviables.length} courier, con el resumen
+                por mes y el Excel de pendientes. Los courier que tienen los mismos contactos (por ejemplo, varios
+                códigos de una misma empresa) van en un solo correo con un Excel por código.
               </p>
+              {enviables.length > 0 && !envio.isSuccess && (
+                <div className="flex gap-3 mb-2 text-xs">
+                  <button onClick={() => setExcluidos(new Set())} disabled={envio.isPending}
+                    className="text-primary hover:underline disabled:opacity-50">Marcar todos</button>
+                  <button onClick={() => setExcluidos(new Set(enviables.map((f) => f.cod_men)))} disabled={envio.isPending}
+                    className="text-primary hover:underline disabled:opacity-50">Desmarcar todos</button>
+                </div>
+              )}
               <div className="border border-gray-200 rounded-lg overflow-auto mb-4 max-h-[45vh]">
                 <table className="min-w-full text-xs">
                   <thead>
                     <tr className="bg-gray-50 text-gray-500">
+                      <th className="px-3 py-2 w-8"></th>
                       <th className="text-left px-3 py-2 font-medium">Courier</th>
                       <th className="text-right px-3 py-2 font-medium">Pendientes</th>
                       <th className="text-left px-3 py-2 font-medium">Destinatarios</th>
@@ -203,14 +236,26 @@ export function BotonEnviarTodos({ tipo }: { tipo: TipoPersonalPendientes }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {filas.map((f) => (
-                      <tr key={f.cod_men} className="border-t border-gray-100">
+                    {filas.map((f) => {
+                      const enviable = f.accion === "enviar";
+                      const marcado = enviable && !excluidos.has(f.cod_men);
+                      return (
+                      <tr key={f.cod_men}
+                        onClick={() => enviable && !envio.isPending && !envio.isSuccess && alternar(f.cod_men)}
+                        className={`border-t border-gray-100 ${enviable ? "cursor-pointer hover:bg-gray-50" : ""} ${enviable && !marcado ? "opacity-50" : ""}`}>
+                        <td className="px-3 py-1.5">
+                          <input type="checkbox" checked={marcado} disabled={!enviable || envio.isPending || envio.isSuccess}
+                            onChange={() => alternar(f.cod_men)} onClick={(e) => e.stopPropagation()} />
+                        </td>
                         <td className="px-3 py-1.5 text-gray-900">{f.nombre} <span className="text-gray-400">({f.cod_men})</span></td>
                         <td className="px-3 py-1.5 text-right">{f.pendientes}</td>
                         <td className="px-3 py-1.5 text-gray-600">{f.destinatarios.join(", ") || "—"}</td>
-                        <td className={`px-3 py-1.5 ${ACCION_LABEL[f.accion].clase}`}>{ACCION_LABEL[f.accion].texto}</td>
+                        <td className={`px-3 py-1.5 ${enviable && !marcado ? "text-gray-400" : ACCION_LABEL[f.accion].clase}`}>
+                          {enviable && !marcado ? "No se envía" : ACCION_LABEL[f.accion].texto}
+                        </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -225,8 +270,8 @@ export function BotonEnviarTodos({ tipo }: { tipo: TipoPersonalPendientes }) {
                     Cancelar
                   </button>
                   <button
-                    onClick={() => envio.mutate()}
-                    disabled={envio.isPending || nCorreos === 0 || !preview.data?.configurado}
+                    onClick={() => envio.mutate(elegidos.map((f) => f.cod_men))}
+                    disabled={envio.isPending || elegidos.length === 0 || !preview.data?.configurado}
                     className="inline-flex items-center gap-1.5 bg-primary hover:bg-primary-hover text-white px-3 py-1.5 rounded-lg text-sm font-medium disabled:opacity-50"
                   >
                     <Mail size={15} /> {envio.isPending ? "Enviando..." : `Enviar ${nCorreos} correo(s)`}
