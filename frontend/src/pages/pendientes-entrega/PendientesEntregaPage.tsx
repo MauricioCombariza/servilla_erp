@@ -2,6 +2,8 @@ import { Fragment, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AlertCircle, ChevronDown, ChevronRight, Download } from "lucide-react";
 import { pendientesEntregaApi, type TipoPersonalPendientes } from "@/api/pendientesEntrega";
+import { useAuthStore } from "@/store/authStore";
+import { BotonEnviarTodos, BotonEnviarUno, CeldaSeguimiento, useContactos } from "./EnvioCorreos";
 
 const TABS: { value: TipoPersonalPendientes; label: string }[] = [
   { value: "courier_externo", label: "Courier Externo" },
@@ -16,6 +18,10 @@ export function PendientesEntregaPage() {
   const [error, setError] = useState("");
   const [descargandoMes, setDescargandoMes] = useState<Record<string, boolean>>({});
   const [errorMensual, setErrorMensual] = useState("");
+  const { role, pageKeys } = useAuthStore();
+  const puedeEnviar = role === "administrador" || pageKeys.includes("pendientes_entrega_envio");
+  const conEnvio = puedeEnviar && tipo === "courier_externo";
+  const contactos = useContactos(tipo, conEnvio);
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ["pendientes-entrega", tipo],
@@ -167,7 +173,7 @@ export function PendientesEntregaPage() {
                       {abierto && (
                         <tr className="border-t border-gray-100 bg-gray-50">
                           <td></td>
-                          <td colSpan={5} className="px-3 py-2">
+                          <td colSpan={conEnvio ? 6 : 5} className="px-3 py-2">
                             <table className="min-w-[240px] text-xs">
                               <thead>
                                 <tr className="text-gray-500">
@@ -196,7 +202,8 @@ export function PendientesEntregaPage() {
         )}
       </div>
 
-      <div className="flex gap-1 border-b border-gray-200 mb-4">
+      <div className="flex items-end justify-between gap-2 border-b border-gray-200 mb-4">
+      <div className="flex gap-1">
         {TABS.map((t) => (
           <button
             key={t.value}
@@ -210,6 +217,8 @@ export function PendientesEntregaPage() {
             {t.label}
           </button>
         ))}
+      </div>
+      {conEnvio && <div className="pb-2"><BotonEnviarTodos tipo={tipo} /></div>}
       </div>
 
       {error && (
@@ -239,6 +248,7 @@ export function PendientesEntregaPage() {
                 <th className="text-left px-3 py-2 font-medium">Nombre</th>
                 <th className="text-left px-3 py-2 font-medium">Código</th>
                 <th className="text-left px-3 py-2 font-medium">Email</th>
+                {conEnvio && <th className="text-left px-3 py-2 font-medium">Seguimiento</th>}
                 <th className="text-right px-3 py-2 font-medium">Pendientes</th>
                 <th className="text-right px-3 py-2 font-medium">Descargar</th>
               </tr>
@@ -263,8 +273,19 @@ export function PendientesEntregaPage() {
                           <span className="text-amber-600">⚠️ Sin email</span>
                         )}
                       </td>
+                      {conEnvio && (
+                        <td className="px-3 py-2">
+                          <CeldaSeguimiento courier={contactos.get(p.cod_men)} tipo={tipo} />
+                        </td>
+                      )}
                       <td className="px-3 py-2 text-right font-medium text-gray-900">{p.pendientes}</td>
-                      <td className="px-3 py-2 text-right">
+                      <td className="px-3 py-2 text-right whitespace-nowrap">
+                        {conEnvio && (
+                          <span className="mr-1.5">
+                            <BotonEnviarUno tipo={tipo} codMen={p.cod_men} nombre={p.nombre}
+                              sinContactos={!contactos.get(p.cod_men)?.contactos.length} />
+                          </span>
+                        )}
                         <button
                           onClick={() => handleDescargar(p.cod_men, p.nombre)}
                           disabled={descargando[p.cod_men]}

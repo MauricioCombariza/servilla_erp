@@ -2,9 +2,11 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Search } from "lucide-react";
 import { buscarApi, type BuscarModo, type PaqueteItem } from "@/api/buscar";
+import { BuscarLote } from "./BuscarLote";
 
 const MODOS: { value: BuscarModo; label: string; placeholder: string }[] = [
   { value: "serial",   label: "Número de Guía / Serial", placeholder: "Ej: 9003860413" },
+  { value: "lote",     label: "Listado de Seriales",      placeholder: "" },
   { value: "nombre",   label: "Nombre del Destinatario",  placeholder: "Ej: amanda valbuena  /  valbuena leon" },
   { value: "telefono", label: "Teléfono",                 placeholder: "Ej: 3001234567" },
 ];
@@ -51,7 +53,7 @@ export function BuscarPaquetePage() {
   const { data, isFetching, isError } = useQuery({
     queryKey: ["buscar", q, modo],
     queryFn: () => buscarApi.buscarPaquete(q, modo).then((r) => r.data),
-    enabled: q.length >= 2,
+    enabled: q.length >= 2 && modo !== "lote",
     staleTime: 15_000,
   });
 
@@ -100,6 +102,7 @@ export function BuscarPaquetePage() {
         </div>
       )}
 
+      {modo === "lote" ? <BuscarLote /> : <>
       {/* Search form */}
       <form onSubmit={handleSearch} className="flex gap-2 mb-6">
         <div className="relative flex-1 max-w-lg">
@@ -176,6 +179,7 @@ export function BuscarPaquetePage() {
       )}
 
       {data && data.items.length === 1 && <DetailCard item={data.items[0]} />}
+      </>}
     </div>
   );
 }

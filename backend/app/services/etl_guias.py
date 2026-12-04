@@ -337,7 +337,7 @@ async def _aplicar(c: AsyncConnection, res: Resultado) -> None:
         await c.execute(text(p))
 
     sets = ", ".join(f"{_id(n)} = EXCLUDED.{_id(n)}" for n in CARGA if n != "serial")
-    # Hasta la migración 068 siguen las columnas en claro: al reescribir una fila se vacían
+    # Hasta la migración 069 siguen las columnas en claro: al reescribir una fila se vacían
     en_claro = ", ".join(f"{_id(n)} = NULL" for n in CIFRADAS)
     r = await c.execute(text(f"""
         INSERT INTO operacion.guias ({carga}) SELECT {carga} FROM _ganadores

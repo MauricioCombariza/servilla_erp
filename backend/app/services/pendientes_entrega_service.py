@@ -120,9 +120,11 @@ def calcular_desglose_planillas(rows: list[dict]) -> list[dict]:
     return [{"planilla": planilla, "pendientes": conteo[planilla]} for planilla in sorted(conteo)]
 
 
-async def get_pendientes_por_personal(
+async def get_pendientes_agrupados(
     db: AsyncSession, tipo_personal: str, dias_corte: int = 60,
-) -> list[dict]:
+) -> list[tuple[Personal, list[dict]]]:
+    """(persona, filas de pendientes) de cada persona activa del tipo, en una sola consulta a histo.
+    Incluye a quienes no tienen pendientes (lista vacía)."""
     personas = await _get_personal_activo(db, tipo_personal)
     codigos_map = _codigos_numericos(personas)
     if not codigos_map:
@@ -130,10 +132,14 @@ async def get_pendientes_por_personal(
 
     rows = await fetch_pendientes_courier(list(codigos_map.keys()), dias_corte)
     agrupado = _agrupar_por_cod_men(rows)
+    return [(persona, agrupado.get(str(codigo), [])) for codigo, persona in codigos_map.items()]
 
+
+async def get_pendientes_por_personal(
+    db: AsyncSession, tipo_personal: str, dias_corte: int = 60,
+) -> list[dict]:
     resultado = []
-    for codigo, persona in codigos_map.items():
-        filas = agrupado.get(str(codigo), [])
+    for persona, filas in await get_pendientes_agrupados(db, tipo_personal, dias_corte):
         if not filas:
             continue
         email = persona.email

@@ -64,6 +64,10 @@ services:
       GEMINI_API_KEY:          ${GEMINI_API_KEY:-}
       GEMINI_MODELO:           ${GEMINI_MODELO:-gemini-3.8-flash}
       GEMINI_MODELOS_RESPALDO: ${GEMINI_MODELOS_RESPALDO:-gemini-3.5-flash,gemini-3.5-flash-lite}
+      # Envío de pendientes a los contactos de seguimiento (/pendientes-entrega) desde
+      # gestion@servilla.com.co. CORREO_ENVIO_PASS = contraseña de aplicación de Google; vacía = apagado.
+      CORREO_ENVIO_USUARIO: ${CORREO_ENVIO_USUARIO:-gestion@servilla.com.co}
+      CORREO_ENVIO_PASS:    ${CORREO_ENVIO_PASS:-}
     volumes:
       # Sesión de iMile (app/services/imile_sesion.py): sobrevive a reinicios del
       # contenedor, así no hay que volver a iniciar sesión (~30 s) cada vez
