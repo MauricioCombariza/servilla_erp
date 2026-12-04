@@ -8,7 +8,7 @@ const MODOS: { value: BuscarModo; label: string; placeholder: string }[] = [
   { value: "serial",   label: "Número de Guía / Serial", placeholder: "Ej: 9003860413" },
   { value: "lote",     label: "Listado de Seriales",      placeholder: "" },
   { value: "nombre",   label: "Nombre del Destinatario",  placeholder: "Ej: amanda valbuena  /  valbuena leon" },
-  { value: "cedula",   label: "Cédula del Destinatario",  placeholder: "Ej: 1023456789" },
+  { value: "cedula",   label: "Cédula / Identificación", placeholder: "Ej: 1023456789" },
   { value: "telefono", label: "Teléfono",                 placeholder: "Ej: 3001234567" },
 ];
 
