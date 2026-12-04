@@ -18,8 +18,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc libpq-dev \
     && rm -rf /var/lib/apt/lists/*
 
-COPY pyproject.toml .
-RUN pip install --no-cache-dir -e ".[dev]" || pip install --no-cache-dir -e .
+# Versiones fijas: constraints.txt sale de uv.lock (uv export). Sin esto, cada imagen bajaba la
+# última de todo; el 2026-12-04 FastAPI 0.165 rompió el login en la CI.
+COPY pyproject.toml constraints.txt ./
+RUN pip install --no-cache-dir -c constraints.txt -e ".[dev]"
 
 # Navegador para la automatización de iMile (app/services/imile_sesion.py) con sus
 # librerías del sistema; sin esto Playwright no puede abrir Chromium en el servidor
