@@ -27,6 +27,11 @@ def _n(v) -> str:
     return re.sub(r"\s+", " ", str(v or "")).strip().upper()
 
 
+def _fecha(v) -> str:
+    """Solo los dígitos de la fecha: date(2025, 3, 7) y '2025.03.07' quedan en '20250307'."""
+    return re.sub(r"\D", "", str(v or ""))[:8]
+
+
 async def main(n: int) -> None:
     llaves = cifrado_s6.cargar()
     async with engine.connect() as c:
@@ -44,7 +49,8 @@ async def main(n: int) -> None:
                 sin_histo.append(serial)
                 continue
             dif = [campo for campo, col in CAMPOS if _n(getattr(g, campo)) != _n(h.get(col))]
-            if g.f_emi != h.get("f_emi"):
+            # histo.f_emi es VARCHAR 'YYYY.MM.DD'; guias.f_emi es date.
+        if _fecha(g.f_emi) != _fecha(h.get("f_emi")):
                 dif.append("f_emi")
             if dif:
                 distintos.append((serial, dif))

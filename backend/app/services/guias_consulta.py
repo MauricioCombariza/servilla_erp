@@ -100,7 +100,8 @@ async def buscar_seriales(c: AsyncConnection, llaves: Llaves, seriales: list[str
 
 async def registrar(c: AsyncConnection, *, usuario: dict, ip: str | None, equipo: str | None,
                     modo: str, termino: str, guias: list[GuiaEncontrada], canal: str = "web") -> None:
-    """Deja la consulta en audit.accesos (S4). El commit es de quien llama."""
+    """Deja la consulta en audit.accesos (S4). El commit es de quien llama. Solo la cédula y el
+    teléfono se enmascaran; el serial y el texto del listado ("listado de 25") quedan como van."""
     termino = termino.strip()
     await c.execute(text("""
         INSERT INTO audit.accesos (usuario_id, username, canal, ip, equipo, recurso, resultados, detalle)
@@ -110,6 +111,6 @@ async def registrar(c: AsyncConnection, *, usuario: dict, ip: str | None, equipo
     """), {
         "uid": usuario.get("id"), "canal": canal, "username": (usuario.get("username") or "")[:50] or None,
         "ip": ip, "equipo": (equipo or "")[:200] or None, "recurso": RECURSO, "n": len(guias),
-        "modo": modo, "termino": termino[:100] if modo == "serial" else enmascarar(termino),
+        "modo": modo, "termino": enmascarar(termino) if modo in ("cedula", "telefono") else termino[:100],
         "seriales": [g.serial for g in guias],
     })
