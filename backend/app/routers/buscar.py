@@ -1,13 +1,13 @@
-import asyncio
-
 import re
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import require_page
+from app.auth.sesiones import ip_de
+from app.config import settings
 from app.database import get_db
 from app.models.gestiones import SerialGestion
 from app.schemas.buscar import (
@@ -17,6 +17,7 @@ from app.schemas.buscar import (
     PaqueteItem,
     PaqueteLoteItem,
 )
+from app.services import cifrado_s6, guias_consulta
 from app.services.bases_web import buscar_histo, buscar_histo_seriales
 from app.services.excel_utils import construir_excel
 
@@ -47,6 +48,13 @@ def _histo_row_to_item(row: dict) -> PaqueteItem:
     )
 
 
+def _guia_to_item(g: guias_consulta.GuiaEncontrada) -> PaqueteItem:
+    return _histo_row_to_item({
+        "serial": g.serial, "nombred": g.nombre, "dirdes1": g.direccion, "ciudad1": g.ciudad,
+        "f_emi": g.f_emi, "cod_men": g.cod_men, "cod_esc": g.estado,
+    })
+
+
 def _sg_to_item(sg: SerialGestion) -> PaqueteItem:
     cliente_nombre = sg.cliente.nombre_empresa if sg.cliente else None
     mensajero = (
@@ -67,31 +75,45 @@ def _sg_to_item(sg: SerialGestion) -> PaqueteItem:
     )
 
 
+async def _historico_guias(db: AsyncSession, request: Request, usuario: dict, q: str, modo: str) -> list[PaqueteItem]:
+    """operacion.guias (paso 7): busca, descifra lo que devuelve y lo registra en audit.accesos (S4)."""
+    try:
+        llaves = cifrado_s6.cargar()
+    except cifrado_s6.SinLlaves:
+        raise HTTPException(status_code=503, detail="La búsqueda en el histórico no está disponible (faltan las llaves)")
+    c = await db.connection()
+    guias = await guias_consulta.buscar(c, llaves, q, modo)
+    await guias_consulta.registrar(c, usuario=usuario, ip=ip_de(request),
+                                   equipo=request.headers.get("user-agent"), modo=modo, termino=q, guias=guias)
+    await db.commit()
+    return [_guia_to_item(g) for g in guias]
+
+
 @router.get("/paquete", response_model=BuscarResultado)
 async def buscar_paquete(
+    request: Request,
     q: str = Query(min_length=2, max_length=200),
-    modo: str = Query(default="serial", pattern="^(serial|nombre|telefono)$"),
+    modo: str = Query(default="serial", pattern="^(serial|nombre|cedula|telefono)$"),
     db: AsyncSession = Depends(get_db),
-    _=_auth,
+    usuario: dict = _auth,
 ):
     q = q.strip()
     items: list[PaqueteItem] = []
+    desde_guias = settings.buscar_fuente == "guias"
 
     if modo == "serial":
-        # Buscar en paralelo: histórico MySQL y ERP PostgreSQL
-        histo_task = buscar_histo(q, "serial")
         erp_stmt = (
             select(SerialGestion)
             .where(SerialGestion.serial.ilike(f"%{q}%"))
             .order_by(SerialGestion.f_emi.desc())
             .limit(LIMIT)
         )
-        histo_rows, erp_result = await asyncio.gather(
-            histo_task,
-            db.execute(erp_stmt),
-        )
-        histo_items = [_histo_row_to_item(r) for r in histo_rows]
+        erp_result = await db.execute(erp_stmt)
         erp_items = [_sg_to_item(r) for r in erp_result.scalars().all()]
+        if desde_guias:
+            histo_items = await _historico_guias(db, request, usuario, q, modo)
+        else:
+            histo_items = [_histo_row_to_item(r) for r in await buscar_histo(q, "serial")]
 
         # Merge: ERP primero, luego histórico sin duplicar serial
         seen_serials: set[str] = set()
@@ -104,12 +126,13 @@ async def buscar_paquete(
                 items.append(item)
 
     elif modo == "nombre":
+        # nombred está cifrado y sin índice en operacion.guias: sigue en bases_web
         histo_rows = await buscar_histo(q, "nombre")
         items = [_histo_row_to_item(r) for r in histo_rows]
 
-    elif modo == "telefono":
-        # El histórico no tiene teléfono — sin resultados
-        items = []
+    elif modo in ("cedula", "telefono"):
+        # Solo operacion.guias tiene cédula y teléfono (por índice ciego); bases_web no
+        items = await _historico_guias(db, request, usuario, q, modo) if desde_guias else []
 
     n_historico = sum(1 for i in items if i.fuente == "Histórico")
     n_erp = sum(1 for i in items if i.fuente == "ERP")

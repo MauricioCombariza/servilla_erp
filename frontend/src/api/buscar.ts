@@ -34,7 +34,7 @@ export interface BuscarLoteResultado {
   items: PaqueteLoteItem[];
 }
 
-export type BuscarModo = "serial" | "lote" | "nombre" | "telefono";
+export type BuscarModo = "serial" | "lote" | "nombre" | "cedula" | "telefono";
 
 /** Separa un texto pegado (líneas, comas, espacios, tabs) en seriales únicos. */
 export function parsearSeriales(texto: string): string[] {
