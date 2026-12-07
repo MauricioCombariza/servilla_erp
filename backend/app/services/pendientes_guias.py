@@ -2,11 +2,17 @@
 
 Reemplaza la consulta a bases_web.histo (MariaDB del servidor WEB, hallazgo S1), con las mismas
 reglas que `bases_web._fetch_pendientes_courier_sync`:
-- `cod_men` entre los códigos pedidos, `orden` en el lote activo (PENDIENTES_ORDEN_INICIO..FIN)
-  y `f_emi >= corte`;
+- el mensajero entre los códigos pedidos, `orden` en el lote activo
+  (PENDIENTES_ORDEN_INICIO..FIN) y `f_emi >= corte`;
 - ni entregada ni devuelta en el legado: `retorno` no es D/o y `ret_esc` es i/p. En MySQL esas
   comparaciones no distinguen mayúsculas ni espacios al final, así que aquí van con
   lower(trim(...)); un `retorno` vacío o NULL cuenta como pendiente (en histo es '').
+
+El mensajero de cada guía, en este orden (decisión del 2026-12-07):
+1. el de /planillas (seriales_gestion.cod_men): se corrige al escanear y ya no cambia;
+2. el del legado (operacion.guias.cod_men): lo pone la asignación de zonas, que a veces falla;
+3. el que se trajo una vez de histo (operacion.guias_mensajero, migración 070).
+seriales_gestion NO dice si la guía se entregó: es la planilla. Lo cerrado sale del legado.
 
 Las filas salen con la forma de histo (`f_emi` y `f_lleva` 'YYYY.MM.DD', `cod_men` sin ceros a la
 izquierda) para que el resto del servicio no cambie.
@@ -31,17 +37,29 @@ def _entero(col: str) -> str:
     return f"CASE WHEN trim({col}) ~ '^[0-9]{{1,15}}$' THEN CAST(trim({col}) AS bigint) END"
 
 
+# Mensajero efectivo: planillas, luego el legado y al final lo traído de histo
+_COD_MEN = "coalesce(NULLIF(trim(sg.cod_men), ''), NULLIF(trim(g.cod_men), ''), NULLIF(trim(gm.cod_men), ''))"
+
 _PENDIENTES = f"""
-    SELECT serial, orden, CAST({_entero('cod_men')} AS text) AS cod_men,
-           to_char(f_emi, 'YYYY.MM.DD') AS f_emi, to_char(f_lleva, 'YYYY.MM.DD') AS f_lleva,
-           no_entidad, NULL AS nombred, NULL AS dirdes1, cod_sec, ciudad1, dpto1,
-           retorno, ret_esc, motivo, NULLIF(trim(planilla), '') AS planilla
-      FROM operacion.guias
-     WHERE {_entero('cod_men')} = ANY(:codigos)
-       AND f_emi >= :corte
-       AND {_entero('orden')} BETWEEN :inicio AND :fin
-       AND coalesce(lower(trim(retorno)), '') NOT IN ('d', 'o')
-       AND lower(trim(ret_esc)) IN ('i', 'p')
+    SELECT serial, orden, CAST(cod AS text) AS cod_men, fuente_cod_men, f_emi, f_lleva, no_entidad,
+           NULL AS nombred, NULL AS dirdes1, cod_sec, ciudad1, dpto1, retorno, ret_esc, motivo, planilla
+      FROM (
+        SELECT g.serial, g.orden, {_entero(_COD_MEN)} AS cod,
+               CASE WHEN NULLIF(trim(sg.cod_men), '') IS NOT NULL THEN 'planillas'
+                    WHEN NULLIF(trim(g.cod_men), '') IS NOT NULL THEN 'legado'
+                    WHEN NULLIF(trim(gm.cod_men), '') IS NOT NULL THEN 'histo' END AS fuente_cod_men,
+               to_char(g.f_emi, 'YYYY.MM.DD') AS f_emi, to_char(g.f_lleva, 'YYYY.MM.DD') AS f_lleva,
+               g.no_entidad, g.cod_sec, g.ciudad1, g.dpto1, g.retorno, g.ret_esc, g.motivo,
+               NULLIF(trim(g.planilla), '') AS planilla
+          FROM operacion.guias g
+          LEFT JOIN seriales_gestion sg ON sg.serial = g.serial
+          LEFT JOIN operacion.guias_mensajero gm ON gm.serial = g.serial
+         WHERE g.f_emi >= :corte
+           AND {_entero('g.orden')} BETWEEN :inicio AND :fin
+           AND coalesce(lower(trim(g.retorno)), '') NOT IN ('d', 'o')
+           AND lower(trim(g.ret_esc)) IN ('i', 'p')
+      ) p
+     WHERE cod = ANY(:codigos)
 """
 
 # Descifra solo si la fila está cifrada con la llave cargada (igual que guias_consulta._SELECT)

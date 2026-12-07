@@ -7,7 +7,7 @@ from datetime import date, timedelta
 
 from dataclasses import dataclass
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -55,31 +55,14 @@ class Acceso:
     termino: str   # qué se pidió, sin datos personales (p. ej. "courier_externo 9971")
 
 
-async def _quitar_cerradas_en_erp(db: AsyncSession, rows: list[dict]) -> list[dict]:
-    """Quita los seriales que el ERP ya tiene entregados o devueltos (seriales_gestion, carga
-    masiva): el legado los cierra después (histo a las 4:00, el SCO cuando lo digitan)."""
-    seriales = list({str(r["serial"]).strip() for r in rows if r.get("serial")})
-    if not seriales:
-        return rows
-    cerradas = set((await db.execute(text("""
-        SELECT serial FROM seriales_gestion
-         WHERE serial = ANY(:seriales)
-           AND (lower(trim(tipo_gestion)) = 'entrega' OR lower(trim(tipo_gestion)) LIKE 'devoluci%')
-    """), {"seriales": seriales})).scalars())
-    return [r for r in rows if str(r["serial"]).strip() not in cerradas]
-
-
 async def _fetch(db: AsyncSession, codigos: list[int], dias_corte: int) -> list[dict]:
-    """Pendientes de esos códigos según PENDIENTES_FUENTE, sin lo que el ERP ya cerró. Desde
-    operacion.guias vienen sin nombre ni dirección (ver `completar_datos_personales`)."""
+    """Pendientes de esos códigos según PENDIENTES_FUENTE. Desde operacion.guias vienen sin nombre
+    ni dirección (ver `completar_datos_personales`) y con el mensajero de planillas primero."""
     if not codigos:
         return []
     if settings.pendientes_fuente == "bases_web":
-        rows = await fetch_pendientes_courier(codigos, dias_corte)
-    else:
-        rows = await pendientes_guias.pendientes(
-            await db.connection(), codigos, date.today() - timedelta(days=dias_corte))
-    return await _quitar_cerradas_en_erp(db, rows)
+        return await fetch_pendientes_courier(codigos, dias_corte)
+    return await pendientes_guias.pendientes(await db.connection(), codigos, date.today() - timedelta(days=dias_corte))
 
 
 async def completar_datos_personales(db: AsyncSession, rows: list[dict], acceso: Acceso) -> None:

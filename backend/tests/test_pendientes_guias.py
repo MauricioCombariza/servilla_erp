@@ -1,5 +1,6 @@
-"""Paso 7 de la Ola 1, consumidor 2: /pendientes-entrega lee operacion.guias, quita lo que el ERP ya
-cerró (seriales_gestion) y registra en audit.accesos lo que se entrega con nombre y dirección (S4)."""
+"""Paso 7 de la Ola 1, consumidor 2: /pendientes-entrega lee operacion.guias, con el mensajero de
+/planillas primero, luego el del legado y al final el traído de histo, y registra en audit.accesos
+lo que se entrega con nombre y dirección (S4)."""
 from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
 from itertools import count
@@ -20,6 +21,8 @@ pytestmark = pytest.mark.skipif(settings.environment != "test", reason="borra ta
 URL = "/api/pendientes-entrega"
 PERSONAS = {"9981": "courier_externo", "9982": "mensajero"}
 _recno = count(1)
+# Lo que debe salirle al courier 9981
+COURIER = {"C-PEND", "C-NULO", "C-MAYUS", "C-120", "C-PLAN", "C-PLAN-DEV", "C-HISTO", "C-LEG-GANA"}
 
 
 def _hace(dias: int) -> date:
@@ -38,12 +41,17 @@ async def guia(serial: str, cod_men: str, hace: int, *, orden: str = "123000", r
                ret_esc=ret_esc, nombre=nombre, direccion=direccion, llave=LLAVES.cifrado, version=LLAVES.version)
 
 
-async def gestion(serial: str, tipo_gestion: str):
+async def planilla(serial: str, cod_men: str, tipo_gestion: str = "Entrega"):
+    """La guía escaneada en /planillas con ese mensajero (seriales_gestion)."""
     async with AsyncSessionLocal() as db:
         ahora = datetime.now(timezone.utc)
-        db.add(SerialGestion(serial=serial, f_esc=date.today(), planilla="PG-TEST", cod_men="9981",
+        db.add(SerialGestion(serial=serial, f_esc=date.today(), planilla="PG-TEST", cod_men=cod_men,
                              tipo_gestion=tipo_gestion, fecha_creacion=ahora, fecha_modificacion=ahora))
         await db.commit()
+
+
+async def copia_histo(serial: str, cod_men: str):
+    await _sql("INSERT INTO operacion.guias_mensajero (serial, cod_men) VALUES (:s, :c)", s=serial, c=cod_men)
 
 
 async def _limpiar_erp():
@@ -52,6 +60,7 @@ async def _limpiar_erp():
         await db.execute(delete(Personal).where(Personal.codigo.in_(list(PERSONAS))))
         await db.commit()
     await _sql("DELETE FROM audit.accesos WHERE recurso = 'pendientes_entrega'")
+    await _sql("TRUNCATE operacion.guias_mensajero")
 
 
 @pytest.fixture(scope="module")
@@ -78,10 +87,18 @@ async def preparar(limpio, monkeypatch):  # noqa: F811
     await guia("C-ORDEN-TXT", "9981", 10, orden="IM20261203")  # no rompe el CAST
     await guia("C-200", "9981", 200)                          # fuera de los 180 días del courier
     await guia("C-120", "9981", 120)                          # dentro de los 180
-    await guia("C-ENT-ERP", "9981", 10)
-    await gestion("C-ENT-ERP", "Entrega")                     # el ERP ya la entregó
-    await guia("C-DEV-ERP", "9981", 10)
-    await gestion("C-DEV-ERP", "Devolucion")
+    # De quién es: /planillas, luego el legado y al final la copia de histo
+    await guia("C-PLAN", "", 10)
+    await planilla("C-PLAN", "9981")                          # sin mensajero en el legado: lo da planillas
+    await guia("C-PLAN-DEV", "", 10)
+    await planilla("C-PLAN-DEV", "9981", "Devolucion")        # estar en planillas no cierra la guía
+    await guia("C-A-MENS", "9981", 10)
+    await planilla("C-A-MENS", "9982")                        # planillas lo pasó al mensajero: manda planillas
+    await guia("C-HISTO", None, 10)
+    await copia_histo("C-HISTO", "9981")                      # ni planillas ni legado: la copia de histo
+    await guia("C-LEG-GANA", "9981", 10)
+    await copia_histo("C-LEG-GANA", "9982")                   # el legado manda sobre la copia de histo
+    await guia("C-SIN-MEN", "", 10)                           # sin mensajero en ninguna fuente: no sale
     await guia("M-30", "9982", 30)
     await guia("M-90", "9982", 90)                            # fuera de los 60 días del mensajero
     await guia("X-OTRO", "CE99", 10)                          # código no numérico: no rompe nada
@@ -105,13 +122,12 @@ def _valores(contenido: bytes) -> set:
     return {c.value for fila in load_workbook(BytesIO(contenido)).active.iter_rows() for c in fila}
 
 
-async def test_resumen_con_las_reglas_de_histo_y_sin_lo_cerrado_en_el_erp(client, headers):
+async def test_resumen_con_las_reglas_de_histo_y_el_mensajero_de_planillas(client, headers):
     r = (await client.get(f"{URL}/resumen", params={"tipo": "courier_externo"}, headers=headers)).json()
-    # C-PEND, C-NULO, C-MAYUS y C-120
-    assert _mia(r["personas"], "9981")["pendientes"] == 4
+    assert _mia(r["personas"], "9981")["pendientes"] == len(COURIER)
 
     r = (await client.get(f"{URL}/resumen", params={"tipo": "mensajero"}, headers=headers)).json()
-    assert _mia(r["personas"], "9982")["pendientes"] == 1  # solo M-30
+    assert _mia(r["personas"], "9982")["pendientes"] == 2  # M-30 y C-A-MENS (planillas lo pasó a él)
 
     # los conteos no descifran nada, así que no se registran
     assert await _accesos() == []
@@ -128,16 +144,16 @@ async def test_excel_descifra_y_registra(client, headers):
     r = await client.get(f"{URL}/9981/excel", params={"tipo": "courier_externo"}, headers=headers)
     assert r.status_code == 200
     valores = _valores(r.content)
-    assert {"C-PEND", "C-NULO", "C-MAYUS", "C-120"} <= valores
+    assert COURIER <= valores
     assert {"ANA GÓMEZ", "CL 63 # 27-12"} <= valores
-    assert not valores & {"C-DEV-LEG", "C-ENT-LEG", "C-OTRO-LOTE", "C-200", "C-ENT-ERP", "C-DEV-ERP"}
+    assert not valores & {"C-DEV-LEG", "C-ENT-LEG", "C-OTRO-LOTE", "C-200", "C-A-MENS", "C-SIN-MEN", "M-30"}
     assert all(not isinstance(v, bytes) for v in valores)
 
     [a] = await _accesos()
-    assert (a["username"], a["canal"], a["resultados"]) == ("admin", "web", 4)
+    assert (a["username"], a["canal"], a["resultados"]) == ("admin", "web", len(COURIER))
     assert a["detalle"]["modo"] == "excel_courier"
     assert a["detalle"]["termino"] == "courier_externo 9981"
-    assert set(a["detalle"]["seriales"]) == {"C-PEND", "C-NULO", "C-MAYUS", "C-120"}
+    assert set(a["detalle"]["seriales"]) == COURIER
 
 
 async def test_excel_mensual_registra_solo_ese_mes(client, headers):
@@ -163,14 +179,14 @@ async def test_sin_llaves_el_excel_no_sale_pero_el_resumen_si(client, headers, m
     assert await _accesos() == []
 
 
-async def test_bandera_bases_web_vuelve_a_histo_y_tambien_quita_lo_cerrado(client, headers, monkeypatch):
+async def test_bandera_bases_web_lee_histo_tal_cual(client, headers, monkeypatch):
     import app.services.pendientes_entrega_service as svc
 
     async def histo_falso(codigos, dias_corte=60):
         return [{"serial": s, "orden": "123000", "cod_men": "9981", "f_emi": _hace(5).strftime("%Y.%m.%d"),
-                 "planilla": "PL"} for s in ("H-1", "C-ENT-ERP")]
+                 "planilla": "PL"} for s in ("H-1", "C-PLAN")]
 
     monkeypatch.setattr(svc, "fetch_pendientes_courier", histo_falso)
     monkeypatch.setattr(settings, "pendientes_fuente", "bases_web")
     r = (await client.get(f"{URL}/resumen", params={"tipo": "courier_externo"}, headers=headers)).json()
-    assert _mia(r["personas"], "9981")["pendientes"] == 1  # H-1; C-ENT-ERP ya está entregada en el ERP
+    assert _mia(r["personas"], "9981")["pendientes"] == 2  # histo tal cual: planillas no lo filtra
