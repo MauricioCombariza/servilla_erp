@@ -19,10 +19,10 @@ from tests.test_etl_guias import LLAVES, _sql, limpio  # noqa: F401
 pytestmark = pytest.mark.skipif(settings.environment != "test", reason="borra tablas: solo en bases de prueba")
 
 URL = "/api/pendientes-entrega"
-PERSONAS = {"9981": "courier_externo", "9982": "mensajero"}
+PERSONAS = {"9981": "courier_externo", "9982": "mensajero", "0000": "mensajero"}
 _recno = count(1)
 # Lo que debe salirle al courier 9981
-COURIER = {"C-PEND", "C-NULO", "C-MAYUS", "C-120", "C-PLAN", "C-PLAN-DEV", "C-HISTO", "C-LEG-GANA"}
+COURIER = {"C-PEND", "C-NULO", "C-MAYUS", "C-120", "C-PLAN", "C-PLAN-DEV", "C-HISTO", "C-LEG-GANA", "C-NA"}
 
 
 def _hace(dias: int) -> date:
@@ -98,9 +98,13 @@ async def preparar(limpio, monkeypatch):  # noqa: F811
     await copia_histo("C-HISTO", "9981")                      # ni planillas ni legado: la copia de histo
     await guia("C-LEG-GANA", "9981", 10)
     await copia_histo("C-LEG-GANA", "9982")                   # el legado manda sobre la copia de histo
+    await guia("C-NA", "NA", 10)
+    await copia_histo("C-NA", "9981")                         # 'NA' en el legado no le gana a histo
     await guia("C-SIN-MEN", "", 10)                           # sin mensajero en ninguna fuente: no sale
     await guia("M-30", "9982", 30)
     await guia("M-90", "9982", 90)                            # fuera de los 60 días del mensajero
+    await guia("S-0000", "", 10)
+    await planilla("S-0000", "0000")                          # escaneada como sin asignar
     await guia("X-OTRO", "CE99", 10)                          # código no numérico: no rompe nada
 
     monkeypatch.setattr(cifrado_s6, "cargar", lambda *a: LLAVES)
@@ -128,6 +132,8 @@ async def test_resumen_con_las_reglas_de_histo_y_el_mensajero_de_planillas(clien
 
     r = (await client.get(f"{URL}/resumen", params={"tipo": "mensajero"}, headers=headers)).json()
     assert _mia(r["personas"], "9982")["pendientes"] == 2  # M-30 y C-A-MENS (planillas lo pasó a él)
+
+    assert "0000" not in {p["cod_men"] for p in r["personas"]}  # sin asignar: no es una persona
 
     # los conteos no descifran nada, así que no se registran
     assert await _accesos() == []

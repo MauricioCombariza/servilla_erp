@@ -31,6 +31,7 @@ COLUMNAS_EXCEL = [
 COLUMNAS_EXCEL_MENSUAL = ["tipo_personal", "courier", *COLUMNAS_EXCEL]
 
 TIPOS_PERSONAL = ("courier_externo", "mensajero")
+SIN_ASIGNAR = 0  # código del mensajero "0000": guías sin asignar, no salen en pendientes
 
 _NOMBRE_INVALIDO_RE = re.compile(r"[^A-Za-z0-9_-]")
 
@@ -109,13 +110,19 @@ async def _get_personal_activo_todos(db: AsyncSession) -> dict[str, list[Persona
 
 def _codigos_numericos(personas: list[Personal]) -> dict[int, Personal]:
     """Mapea codigo numérico -> Personal, descartando códigos no numéricos
-    (ej. 'CE99'), igual que updateDashboard.py::cargar_courier_externo."""
+    (ej. 'CE99'), igual que updateDashboard.py::cargar_courier_externo.
+
+    También descarta el código 0 ('0000' = sin asignar): no es una persona, y en histo
+    CAST('' AS UNSIGNED) da 0, así que le caían todas las guías de cajoneras sin mensajero
+    (decisión del 2026-12-07)."""
     out: dict[int, Personal] = {}
     for p in personas:
         try:
-            out[int(p.codigo)] = p
+            codigo = int(p.codigo)
         except (TypeError, ValueError):
             continue
+        if codigo != SIN_ASIGNAR:
+            out[codigo] = p
     return out
 
 
