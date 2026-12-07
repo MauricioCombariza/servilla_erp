@@ -48,14 +48,14 @@ async def main(dias: int, solo_contar: bool) -> None:
     async with engine.begin() as c:
         r = (await c.execute(text("""
             SELECT count(g.serial) AS en_guias,
-                   count(*) FILTER (WHERE g.serial IS NOT NULL AND NULLIF(trim(g.cod_men), '') IS NULL) AS legado_vacio,
+                   count(*) FILTER (WHERE g.serial IS NOT NULL AND coalesce(trim(g.cod_men), '') !~ '^[0-9]+$') AS legado_vacio,
                    count(sg.serial) AS en_planillas
               FROM unnest(CAST(:s AS text[])) AS h(serial)
               LEFT JOIN operacion.guias g ON g.serial = h.serial
               LEFT JOIN seriales_gestion sg ON sg.serial = h.serial
         """), {"s": seriales})).one()
         print(f"Guías con mensajero en histo (últimos {dias} días, lote de pendientes): {len(histo)}")
-        print(f"  están en operacion.guias: {r.en_guias}; de esas sin mensajero en el legado: {r.legado_vacio}")
+        print(f"  están en operacion.guias: {r.en_guias}; de esas sin mensajero numérico en el legado (vacío o 'NA'): {r.legado_vacio}")
         print(f"  ya tienen planilla (/planillas manda sobre histo): {r.en_planillas}")
         if solo_contar:
             print("Solo contar: no se escribió nada.")
