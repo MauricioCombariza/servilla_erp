@@ -80,6 +80,7 @@ async def preparar(monkeypatch):
         return [f for f in filas if int(f["cod_men"]) in codigos]
 
     monkeypatch.setattr(pend_svc, "fetch_pendientes_courier", fetch_falso)
+    monkeypatch.setattr(settings, "pendientes_fuente", "bases_web")  # estas pruebas simulan histo
     monkeypatch.setattr(correo_envio.smtplib, "SMTP", SMTPFalso)
     monkeypatch.setattr(settings, "correo_envio_pass", "clave-app")
     SMTPFalso.enviados = []
