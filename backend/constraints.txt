@@ -78,6 +78,8 @@ numpy==2.5.2 ; python_full_version >= '3.12'
     #   shapely
 openpyxl==3.1.5
     # via servilla-erp-backend
+opentelemetry-api==1.45.3
+    # via servilla-erp-backend
 packaging==26.3
     # via pytest
 pandas==3.0.5
@@ -161,6 +163,7 @@ typing-extensions==4.16.0
     #   alembic
     #   anyio
     #   fastapi
+    #   opentelemetry-api
     #   pydantic
     #   pydantic-core
     #   pyee
