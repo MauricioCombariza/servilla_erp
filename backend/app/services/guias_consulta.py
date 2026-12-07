@@ -103,6 +103,17 @@ async def registrar(c: AsyncConnection, *, usuario: dict, ip: str | None, equipo
     """Deja la consulta en audit.accesos (S4). El commit es de quien llama. Solo la cédula y el
     teléfono se enmascaran; el serial y el texto del listado ("listado de 25") quedan como van."""
     termino = termino.strip()
+    await registrar_acceso(
+        c, usuario=usuario, ip=ip, equipo=equipo, recurso=RECURSO, modo=modo,
+        termino=enmascarar(termino) if modo in ("cedula", "telefono") else termino[:100],
+        seriales=[g.serial for g in guias], canal=canal,
+    )
+
+
+async def registrar_acceso(c: AsyncConnection, *, usuario: dict, ip: str | None, equipo: str | None,
+                           recurso: str, modo: str, termino: str, seriales: list[str], canal: str = "web") -> None:
+    """Una fila en audit.accesos (S4) por cada consulta que muestra datos personales. El commit es
+    de quien llama. `termino` va tal cual: quien llama enmascara lo que haga falta."""
     await c.execute(text("""
         INSERT INTO audit.accesos (usuario_id, username, canal, ip, equipo, recurso, resultados, detalle)
         VALUES (:uid, :username, :canal, :ip, :equipo, :recurso, :n,
@@ -110,7 +121,6 @@ async def registrar(c: AsyncConnection, *, usuario: dict, ip: str | None, equipo
                                    'seriales', CAST(:seriales AS text[])))
     """), {
         "uid": usuario.get("id"), "canal": canal, "username": (usuario.get("username") or "")[:50] or None,
-        "ip": ip, "equipo": (equipo or "")[:200] or None, "recurso": RECURSO, "n": len(guias),
-        "modo": modo, "termino": enmascarar(termino) if modo in ("cedula", "telefono") else termino[:100],
-        "seriales": [g.serial for g in guias],
+        "ip": ip, "equipo": (equipo or "")[:200] or None, "recurso": recurso, "n": len(seriales),
+        "modo": modo, "termino": termino, "seriales": list(seriales),
     })
