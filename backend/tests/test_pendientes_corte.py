@@ -5,7 +5,6 @@ import pytest
 from sqlalchemy import delete
 
 import app.services.pendientes_entrega_service as svc
-from app.config import settings
 from app.database import AsyncSessionLocal
 from app.models.personal import Personal
 
@@ -51,7 +50,6 @@ async def preparar(monkeypatch):
         return [f for f in filas if int(f["cod_men"]) in codigos and f["f_emi"] >= corte]
 
     monkeypatch.setattr(svc, "fetch_pendientes_courier", fetch_falso)
-    monkeypatch.setattr(settings, "pendientes_fuente", "bases_web")  # estas pruebas simulan histo
     yield pedidos
     await _limpiar()
 
