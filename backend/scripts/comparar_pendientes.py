@@ -23,7 +23,7 @@ from app.database import AsyncSessionLocal
 from app.models.personal import Personal
 from app.services import pendientes_guias
 from app.services.bases_web import buscar_histo_seriales, fetch_pendientes_courier
-from app.services.pendientes_entrega_service import TIPOS_PERSONAL, _codigos_numericos
+from app.services.pendientes_entrega_service import SIN_ASIGNAR, TIPOS_PERSONAL, _codigos_numericos
 
 
 def _s(v) -> str:
@@ -75,9 +75,11 @@ async def main(dias: int, muestra: int) -> None:
             anotar("solo histo: NO está en operacion.guias (sin explicar)", s)
         elif _s(d.retorno).lower() in ("d", "o") or _s(d.ret_esc).lower() not in ("i", "p"):
             anotar("solo histo: el legado ya lo cerró (guias al día)", s)
-        elif _cod(d.planillas) and _cod(d.planillas) != _cod(histo[s]["cod_men"]):
+        elif _cod(d.planillas) == SIN_ASIGNAR:
+            anotar("solo histo: /planillas lo pasó a 0000 (sin asignar, no sale en pendientes)", s)
+        elif _cod(d.planillas) is not None and _cod(d.planillas) != _cod(histo[s]["cod_men"]):
             anotar("solo histo: /planillas lo tiene con otro mensajero (inactivo o fuera de la lista)", s)
-        elif not any(_cod(x) for x in (d.planillas, d.legado, d.copia_histo)):
+        elif all(_cod(x) is None for x in (d.planillas, d.legado, d.copia_histo)):
             anotar("solo histo: sin mensajero en ninguna fuente (¿falta correr cargar_mensajero_histo?)", s)
         else:
             anotar("solo histo: otro motivo (orden o f_emi distintos; sin explicar)", s)
