@@ -5,18 +5,12 @@ import unicodedata
 from collections import defaultdict
 from datetime import date, timedelta
 
-from dataclasses import dataclass
-
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
 from app.models.personal import Personal
-from app.services import cifrado_s6, guias_consulta, pendientes_guias
 from app.services.bases_web import PENDIENTES_DIAS_CORTE, fetch_pendientes_courier
 from app.services.excel_utils import construir_excel
-
-RECURSO = "pendientes_entrega"
 
 _MESES_ES = [
     "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
@@ -43,59 +37,6 @@ def dias_corte_tipo(tipo_personal: str, dias_corte: int | None = None) -> int:
 def corte_f_emi(dias: int) -> str:
     """Fecha de corte en el formato de histo.f_emi ('YYYY.MM.DD')."""
     return (date.today() - timedelta(days=dias)).strftime("%Y.%m.%d")
-
-
-@dataclass
-class Acceso:
-    """Quién pide los pendientes con nombre y dirección (Excel o correo), para audit.accesos (S4)."""
-    usuario: dict
-    ip: str | None
-    equipo: str | None
-    modo: str      # excel_courier | excel_mensual | envio_correo
-    termino: str   # qué se pidió, sin datos personales (p. ej. "courier_externo 9971")
-
-
-async def _quitar_cerradas_en_erp(db: AsyncSession, rows: list[dict]) -> list[dict]:
-    """Quita los seriales que el ERP ya tiene entregados o devueltos (seriales_gestion, carga
-    masiva): el legado los cierra después (histo a las 4:00, el SCO cuando lo digitan)."""
-    seriales = list({str(r["serial"]).strip() for r in rows if r.get("serial")})
-    if not seriales:
-        return rows
-    cerradas = set((await db.execute(text("""
-        SELECT serial FROM seriales_gestion
-         WHERE serial = ANY(:seriales)
-           AND (lower(trim(tipo_gestion)) = 'entrega' OR lower(trim(tipo_gestion)) LIKE 'devoluci%')
-    """), {"seriales": seriales})).scalars())
-    return [r for r in rows if str(r["serial"]).strip() not in cerradas]
-
-
-async def _fetch(db: AsyncSession, codigos: list[int], dias_corte: int) -> list[dict]:
-    """Pendientes de esos códigos según PENDIENTES_FUENTE, sin lo que el ERP ya cerró. Desde
-    operacion.guias vienen sin nombre ni dirección (ver `completar_datos_personales`)."""
-    if not codigos:
-        return []
-    if settings.pendientes_fuente == "bases_web":
-        rows = await fetch_pendientes_courier(codigos, dias_corte)
-    else:
-        rows = await pendientes_guias.pendientes(
-            await db.connection(), codigos, date.today() - timedelta(days=dias_corte))
-    return await _quitar_cerradas_en_erp(db, rows)
-
-
-async def completar_datos_personales(db: AsyncSession, rows: list[dict], acceso: Acceso) -> None:
-    """Pone nombre y dirección en las filas que van a un Excel o a un correo, y lo registra en
-    audit.accesos en la misma transacción: si no se puede registrar, no se entrega nada.
-    Desde operacion.guias descifra solo esas filas; sin llaves lanza cifrado_s6.SinLlaves."""
-    c = await db.connection()
-    if settings.pendientes_fuente != "bases_web" and rows:
-        datos = await pendientes_guias.descifrar(c, cifrado_s6.cargar(), [r["serial"] for r in rows])
-        for r in rows:
-            r["nombred"], r["dirdes1"] = datos.get(r["serial"], (None, None))
-    await guias_consulta.registrar_acceso(
-        c, usuario=acceso.usuario, ip=acceso.ip, equipo=acceso.equipo, recurso=RECURSO,
-        modo=acceso.modo, termino=acceso.termino[:100], seriales=[r["serial"] for r in rows],
-    )
-    await db.commit()
 
 
 def _slug_archivo(nombre: str) -> str:
@@ -193,14 +134,14 @@ def calcular_desglose_planillas(rows: list[dict]) -> list[dict]:
 async def get_pendientes_agrupados(
     db: AsyncSession, tipo_personal: str, dias_corte: int | None = None,
 ) -> list[tuple[Personal, list[dict]]]:
-    """(persona, filas de pendientes) de cada persona activa del tipo, en una sola consulta.
+    """(persona, filas de pendientes) de cada persona activa del tipo, en una sola consulta a histo.
     Incluye a quienes no tienen pendientes (lista vacía)."""
     personas = await _get_personal_activo(db, tipo_personal)
     codigos_map = _codigos_numericos(personas)
     if not codigos_map:
         return []
 
-    rows = await _fetch(db, list(codigos_map.keys()), dias_corte_tipo(tipo_personal, dias_corte))
+    rows = await fetch_pendientes_courier(list(codigos_map.keys()), dias_corte_tipo(tipo_personal, dias_corte))
     agrupado = _agrupar_por_cod_men(rows)
     return [(persona, agrupado.get(str(codigo), [])) for codigo, persona in codigos_map.items()]
 
@@ -239,7 +180,7 @@ async def _pendientes_todos(
         return {}, {}
 
     dias_max = max(dias_corte_tipo(t, dias_corte) for t in TIPOS_PERSONAL)
-    rows = await _fetch(db, list(codigos_map.keys()), dias_max)
+    rows = await fetch_pendientes_courier(list(codigos_map.keys()), dias_max)
     agrupado = _agrupar_por_cod_men(rows)
     for codigo, persona in codigos_map.items():
         corte = corte_f_emi(dias_corte_tipo(persona.tipo_personal, dias_corte))
@@ -320,7 +261,7 @@ async def get_pendientes_courier_individual(
     except (TypeError, ValueError):
         return persona, []
 
-    rows = await _fetch(db, [codigo_int], dias_corte_tipo(tipo_personal, dias_corte))
+    rows = await fetch_pendientes_courier([codigo_int], dias_corte_tipo(tipo_personal, dias_corte))
     agrupado = _agrupar_por_cod_men(rows)
     return persona, agrupado.get(str(codigo_int), [])
 

@@ -98,10 +98,6 @@ class Settings(BaseSettings):
     # teléfono); "bases_web" vuelve a la consulta vieja al MariaDB del WEB sin desplegar código.
     # La búsqueda por nombre sigue en bases_web con cualquiera de los dos valores.
     buscar_fuente: str = "guias"
-    # /pendientes-entrega (paso 7, consumidor 2): "guias" lee operacion.guias (al día cada 10 min);
-    # "bases_web" vuelve a bases_web.histo (4:00) sin desplegar código. Con cualquiera de los dos se
-    # quitan los seriales que el ERP ya tiene entregados o devueltos (seriales_gestion).
-    pendientes_fuente: str = "guias"
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
