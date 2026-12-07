@@ -3,12 +3,13 @@ import smtplib
 from datetime import date, timedelta
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import require_page
+from app.auth.sesiones import ip_de
 from app.database import get_db
 from app.models.personal import Personal, PersonalContactoSeguimiento
 from app.schemas.pendientes_entrega import (
@@ -21,9 +22,11 @@ from app.schemas.pendientes_entrega import (
     PendientesEntregaResumen,
     ResumenMensualResponse,
 )
-from app.services import pendientes_envio_service
+from app.services import cifrado_s6, pendientes_envio_service
 from app.services.correo_envio import CorreoNoConfigurado
 from app.services.pendientes_entrega_service import (
+    Acceso,
+    completar_datos_personales,
     construir_excel_courier,
     construir_excel_mensual,
     dias_corte_tipo,
@@ -39,6 +42,13 @@ router = APIRouter(prefix="/api/pendientes-entrega", tags=["pendientes-entrega"]
 _auth = Depends(require_page("pendientes_entrega"))
 _envio = require_page("pendientes_entrega_envio")
 logger = logging.getLogger(__name__)
+
+_SIN_LLAVES = "Los pendientes con nombre y dirección no están disponibles (faltan las llaves)."
+
+
+def _acceso(request: Request, usuario: dict, modo: str, termino: str) -> Acceso:
+    return Acceso(usuario=usuario, ip=ip_de(request), equipo=request.headers.get("user-agent"),
+                  modo=modo, termino=termino)
 
 TipoPersonalPendientes = Literal["courier_externo", "mensajero"]
 
@@ -70,14 +80,19 @@ async def get_resumen_mensual_endpoint(
 
 @router.get("/excel-mensual")
 async def descargar_excel_mensual(
+    request: Request,
     anomes: str = Query(..., pattern=r"^\d{4}\.\d{2}$"),
     dias_corte: int | None = Query(default=None, ge=1, le=365),
     db: AsyncSession = Depends(get_db),
-    _=_auth,
+    usuario: dict = _auth,
 ):
     filas = await get_pendientes_mes(db, anomes, dias_corte)
     if not filas:
         raise HTTPException(status_code=404, detail="No hay pendientes para ese mes.")
+    try:
+        await completar_datos_personales(db, filas, _acceso(request, usuario, "excel_mensual", f"mes {anomes}"))
+    except cifrado_s6.SinLlaves:
+        raise HTTPException(status_code=503, detail=_SIN_LLAVES)
     mes_label = mes_label_desde_anomes(anomes) or anomes
     contenido = construir_excel_mensual(mes_label, filas)
     filename = f"pendientes_{anomes.replace('.', '_')}.xlsx"
@@ -153,13 +168,17 @@ async def preview_envio(
 @router.post("/envio", response_model=EnvioResultado)
 async def enviar_correos(
     body: EnvioRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     user: dict = Depends(_envio),
 ):
     try:
         return await pendientes_envio_service.enviar(
             db, body.tipo, body.dias_corte, body.codigos, user["id"],
+            acceso=_acceso(request, user, "envio_correo", body.tipo),
         )
+    except cifrado_s6.SinLlaves:
+        raise HTTPException(status_code=503, detail=_SIN_LLAVES)
     except CorreoNoConfigurado as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     except smtplib.SMTPAuthenticationError:
@@ -178,10 +197,11 @@ async def enviar_correos(
 @router.get("/{codigo}/excel")
 async def descargar_excel(
     codigo: str,
+    request: Request,
     tipo: TipoPersonalPendientes = Query(...),
     dias_corte: int | None = Query(default=None, ge=1, le=365),
     db: AsyncSession = Depends(get_db),
-    _=_auth,
+    usuario: dict = _auth,
 ):
     resultado = await get_pendientes_courier_individual(db, codigo, tipo, dias_corte)
     if resultado is None:
@@ -190,6 +210,10 @@ async def descargar_excel(
             detail="No se encontró personal activo con ese código y tipo.",
         )
     persona, filas = resultado
+    try:
+        await completar_datos_personales(db, filas, _acceso(request, usuario, "excel_courier", f"{tipo} {codigo}"))
+    except cifrado_s6.SinLlaves:
+        raise HTTPException(status_code=503, detail=_SIN_LLAVES)
     contenido = construir_excel_courier(persona.nombre_completo, filas)
     return Response(
         content=contenido,
