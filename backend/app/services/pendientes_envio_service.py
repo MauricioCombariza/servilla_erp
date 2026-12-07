@@ -20,7 +20,9 @@ from app.config import settings
 from app.models.personal import EnvioPendientesCorreo, Personal, PersonalContactoSeguimiento
 from app.services.correo_envio import Adjunto, Correo, enviar_lote, envio_configurado
 from app.services.pendientes_entrega_service import (
+    Acceso,
     calcular_desglose_mensual,
+    completar_datos_personales,
     construir_excel_courier,
     get_pendientes_agrupados,
     nombre_archivo_excel,
@@ -171,9 +173,12 @@ async def preview(db: AsyncSession, tipo: str, dias_corte: int | None) -> dict:
 
 async def enviar(
     db: AsyncSession, tipo: str, dias_corte: int | None, codigos: list[str] | None, usuario_id: int | None,
+    acceso: Acceso,
 ) -> dict:
     plan = await _plan(db, tipo, dias_corte, codigos)
     a_enviar = [(p, f, d) for p, f, d, a in plan if a == "enviar"]
+    # Nombre y dirección solo de lo que se va a enviar, registrado en audit.accesos (S4)
+    await completar_datos_personales(db, [fila for _, filas, _ in a_enviar for fila in filas], acceso)
     hoy = date.today().isoformat()
 
     grupos = _agrupar_por_destinatarios(a_enviar)
