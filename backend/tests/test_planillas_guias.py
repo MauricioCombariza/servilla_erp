@@ -72,7 +72,7 @@ async def test_ciudades_desde_guias(monkeypatch):
 
 
 async def test_bases_web_no_toca_guias(monkeypatch):
-    """Con PLANILLAS_FUENTE=bases_web (el valor por defecto) se sigue leyendo histo."""
+    """Con PLANILLAS_FUENTE=bases_web (para volver atrás) se sigue leyendo histo."""
     monkeypatch.setattr(settings, "planillas_fuente", "bases_web")
     llamadas = []
 

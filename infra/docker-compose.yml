@@ -33,8 +33,8 @@ services:
       BASES_WEB_URL:    ${BASES_WEB_URL:-}
       # /pendientes-entrega: "guias" (operacion.guias) o "bases_web" (histo, para volver atrás)
       PENDIENTES_FUENTE: ${PENDIENTES_FUENTE:-guias}
-      # /planillas (ciudades): "bases_web" (histo) hasta que cuadre la comparación; luego "guias"
-      PLANILLAS_FUENTE: ${PLANILLAS_FUENTE:-bases_web}
+      # /planillas (ciudades): "guias" (operacion.guias) o "bases_web" (histo, para volver atrás)
+      PLANILLAS_FUENTE: ${PLANILLAS_FUENTE:-guias}
       # Imágenes de guía del servidor legado (sin valor = deshabilitado). Ver backend/.env.example
       IMAGENES_LEGADO_URL: ${IMAGENES_LEGADO_URL:-}
       IMAGENES_LEGADO_CA:  ${IMAGENES_LEGADO_CA:-}
