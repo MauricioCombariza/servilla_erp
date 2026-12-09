@@ -1,9 +1,14 @@
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import require_page
+from app.auth.sesiones import ip_de
+from app.config import settings
+from app.database import get_db
 from app.schemas.imagenes import ImagenGuia, ImagenListItem
+from app.services import cifrado_s6, guias_consulta, imagenes_guias
 from app.services.bases_web import buscar_histo, buscar_histo_serial_exacto
 from app.services.imagenes import fetch_imagen_bytes
 
@@ -16,6 +21,24 @@ def _fmt(v) -> str | None:
         return None
     v = str(v).strip()
     return v or None
+
+
+async def _detalle_guias(db: AsyncSession, request: Request, usuario: dict, serial: str) -> dict | None:
+    """operacion.guias (paso 7): descifra nombre y dirección de esa guía y lo registra en audit.accesos
+    (S4) en la misma transacción. Se registra también si no aparece, para saber qué se buscó."""
+    try:
+        llaves = cifrado_s6.cargar()
+    except cifrado_s6.SinLlaves:
+        raise HTTPException(status_code=503, detail="El detalle de la guía no está disponible (faltan las llaves)")
+    c = await db.connection()
+    row = await imagenes_guias.detalle(c, llaves, serial)
+    await guias_consulta.registrar_acceso(
+        c, usuario=usuario, ip=ip_de(request), equipo=request.headers.get("user-agent"),
+        recurso=imagenes_guias.RECURSO, modo="serial", termino=serial[:100],
+        seriales=[row["serial"]] if row else [],
+    )
+    await db.commit()
+    return row
 
 
 @router.get("", response_model=list[ImagenListItem])
@@ -43,11 +66,16 @@ async def buscar_imagenes(
 
 @router.get("/{serial}", response_model=ImagenGuia)
 async def obtener_imagen_guia(
+    request: Request,
     serial: str = Path(min_length=1, max_length=20),
-    _=_auth,
+    usuario: dict = _auth,
+    db: AsyncSession = Depends(get_db),
 ):
     serial = serial.strip()
-    row = await buscar_histo_serial_exacto(serial)
+    if settings.imagenes_fuente == "bases_web":
+        row = await buscar_histo_serial_exacto(serial)
+    else:
+        row = await _detalle_guias(db, request, usuario, serial)
     # Se expone solo el proxy autenticado del ERP; la dirección del servidor
     # legado nunca llega al navegador.
     image_url = f"/api/imagenes/{quote(serial, safe='')}/foto"
