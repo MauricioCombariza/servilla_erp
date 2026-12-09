@@ -1,6 +1,6 @@
 """Paso 7 de la Ola 1, consumidor 4: el detalle de /imagenes sale de operacion.guias
 (IMAGENES_FUENTE=guias), descifra nombre y dirección solo de esa guía y lo registra en audit.accesos (S4)."""
-from datetime import date
+from datetime import date, datetime, timezone
 from itertools import count
 
 import pytest
@@ -9,6 +9,7 @@ from sqlalchemy import text
 from app.config import settings
 from app.database import AsyncSessionLocal
 from app.routers import imagenes as router_imagenes
+from app.models.gestiones import SerialGestion
 from app.services import cifrado_s6, imagenes_guias
 from tests.test_etl_guias import LLAVES, _sql, limpio  # noqa: F401
 
@@ -104,3 +105,24 @@ async def test_bases_web_no_toca_guias(client, headers, monkeypatch):
     r = await client.get(f"{URL}/IM-3", headers=headers)
     assert r.json()["ciudad1"] == "TUNJA"
     assert await accesos() == []
+
+
+async def test_script_comparar_corre(capsys):
+    """scripts.comparar_imagenes corre de punta a punta (sin BASES_WEB_URL histo no trae nada) y
+    deja la corrida en audit.accesos sin imprimir nombre ni dirección."""
+    from scripts import comparar_imagenes
+    await guia("IM-4")
+    async with AsyncSessionLocal() as db:
+        ahora = datetime.now(timezone.utc)
+        db.add(SerialGestion(serial="IM-4", f_esc=date.today(), planilla="PG-IMG", cod_men="9981",
+                             tipo_gestion="Entrega", fecha_creacion=ahora, fecha_modificacion=ahora))
+        await db.commit()
+    try:
+        await comparar_imagenes.main(dias=7, n=50, muestra=5)
+    finally:
+        await _sql("DELETE FROM seriales_gestion WHERE planilla = 'PG-IMG'")
+    salida = capsys.readouterr().out
+    assert "solo en guias: 1" in salida
+    assert "NOMBRE PRUEBA" not in salida and "CL 1" not in salida
+    [(username, n, detalle)] = await accesos()
+    assert (username, n, detalle["modo"]) == ("script:comparar_imagenes", 1, "comparacion")
