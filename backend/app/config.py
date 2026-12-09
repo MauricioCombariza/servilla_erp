@@ -111,8 +111,10 @@ class Settings(BaseSettings):
     # Detalle de /imagenes (paso 7, consumidor 4): "bases_web" lee histo por serial exacto; "guias" lee
     # operacion.guias, descifra nombre y dirección de esa fila y lo registra en audit.accesos (S4).
     # La lista de /imagenes (por nombre o dirección) sigue en bases_web con cualquiera de los dos.
-    # Arranca en "bases_web" hasta que scripts.comparar_imagenes cuadre con datos reales.
-    imagenes_fuente: str = "bases_web"
+    # En "guias" desde el 2026-12-09: comparar_imagenes (189 seriales en las dos) solo encontró
+    # diferencias donde guias está más al día (retorno, planilla, cod_men, f_lleva vacía) o más
+    # completo (histo corta dirdes1 en 43 caracteres). Para volver: IMAGENES_FUENTE=bases_web.
+    imagenes_fuente: str = "guias"
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

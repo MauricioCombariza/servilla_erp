@@ -91,7 +91,7 @@ async def test_sin_llaves_no_entrega(client, headers, monkeypatch):
 
 
 async def test_bases_web_no_toca_guias(client, headers, monkeypatch):
-    """Con IMAGENES_FUENTE=bases_web (el valor por defecto) se sigue leyendo histo y no se registra."""
+    """Con IMAGENES_FUENTE=bases_web (para volver atrás) se sigue leyendo histo y no se registra."""
     monkeypatch.setattr(settings, "imagenes_fuente", "bases_web")
 
     async def histo(serial):
