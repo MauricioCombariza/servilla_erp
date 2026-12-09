@@ -108,6 +108,11 @@ class Settings(BaseSettings):
     # En "guias" desde el 2026-12-09: comparar_planillas --dias 30 cuadró 46.732 de 46.732 seriales
     # (histo 521 s, guias 1,2 s). Para volver a histo: PLANILLAS_FUENTE=bases_web en infra/.env.
     planillas_fuente: str = "guias"
+    # Detalle de /imagenes (paso 7, consumidor 4): "bases_web" lee histo por serial exacto; "guias" lee
+    # operacion.guias, descifra nombre y dirección de esa fila y lo registra en audit.accesos (S4).
+    # La lista de /imagenes (por nombre o dirección) sigue en bases_web con cualquiera de los dos.
+    # Arranca en "bases_web" hasta que scripts.comparar_imagenes cuadre con datos reales.
+    imagenes_fuente: str = "bases_web"
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
