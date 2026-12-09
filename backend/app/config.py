@@ -103,6 +103,10 @@ class Settings(BaseSettings):
     # el traído de histo (operacion.guias_mensajero). En "guias" desde el 2026-12-07, cuando
     # comparar_pendientes cuadró; para volver a histo: PENDIENTES_FUENTE=bases_web en infra/.env.
     pendientes_fuente: str = "guias"
+    # Ciudades de /planillas (paso 7, consumidor 3): "bases_web" lee ciudad1 de bases_web.histo por
+    # planilla o lot_esc; "guias" la lee de operacion.guias (al día cada 10 min, sin descifrar nada).
+    # Arranca en "bases_web" hasta que scripts.comparar_planillas cuadre con datos reales.
+    planillas_fuente: str = "bases_web"
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

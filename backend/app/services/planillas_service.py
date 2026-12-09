@@ -6,6 +6,7 @@ from datetime import date
 from sqlalchemy import ARRAY, Numeric, String, bindparam, delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.models.gestiones import SerialGestion
 from app.models.planillas_revisadas import PlanillaRevisada
 from app.services.excel_utils import construir_excel_multi
@@ -679,9 +680,40 @@ async def recalcular_bloqueados_sin_precio(planilla: str, db: AsyncSession) -> R
     )
 
 
+async def _ciudades_fuente(planilla: str, db: AsyncSession) -> list[tuple[str, str | None]]:
+    """[(serial, ciudad1), ...] según PLANILLAS_FUENTE: operacion.guias (al día cada 10 min) o
+    bases_web.histo (MariaDB del WEB, se actualiza a las 4:00)."""
+    if settings.planillas_fuente == "bases_web":
+        from app.services.bases_web import fetch_ciudades_planilla
+        return await fetch_ciudades_planilla(planilla)
+    from app.services import planillas_guias
+    return await planillas_guias.ciudades(await db.connection(), planilla)
+
+
+async def sincronizar_ciudades(planilla: str, db: AsyncSession) -> int:
+    """Pone en seriales_gestion.ciudad la ciudad1 de cada serial de la planilla. Devuelve cuántos cambió."""
+    rows = await _ciudades_fuente(planilla, db)
+    if not rows:
+        return 0
+    sql = text("""
+        UPDATE seriales_gestion sg
+        SET ciudad = data.ciudad
+        FROM unnest(:serials, :ciudades) AS data(serial, ciudad)
+        WHERE sg.serial   = data.serial
+          AND sg.planilla = :planilla
+          AND sg.ciudad IS DISTINCT FROM data.ciudad
+    """).bindparams(
+        bindparam("serials",  type_=ARRAY(String)),
+        bindparam("ciudades", type_=ARRAY(String)),
+    )
+    result = await db.execute(sql, {"serials": [r[0] for r in rows], "ciudades": [r[1] for r in rows],
+                                    "planilla": planilla})
+    await db.commit()
+    return result.rowcount
+
+
 async def ciudades_planilla(planilla: str, db: AsyncSession) -> list[CiudadGrupo]:
-    from app.services.bases_web import sync_ciudades_planilla
-    await sync_ciudades_planilla(planilla, db)
+    await sincronizar_ciudades(planilla, db)
 
     rows = (
         await db.execute(
