@@ -11,8 +11,6 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import pymysql
 import pymysql.cursors
-from sqlalchemy import ARRAY, String, bindparam, text
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 
@@ -340,29 +338,6 @@ async def fetch_pendientes_courier(codigos: list[int], dias_corte: int = 60) -> 
     return await asyncio.to_thread(_fetch_pendientes_courier_sync, codigos, corte)
 
 
-async def sync_ciudades_planilla(planilla: str, db: AsyncSession) -> int:
-    """
-    Obtiene ciudad1 desde bases_web.histo para cada serial de la planilla
-    y actualiza seriales_gestion.ciudad. Retorna cantidad de seriales actualizados.
-    """
-    rows = await asyncio.to_thread(_fetch_ciudades_sync, planilla)
-    if not rows:
-        return 0
-
-    serials = [r[0] for r in rows]
-    ciudades = [r[1] for r in rows]
-
-    sql = text("""
-        UPDATE seriales_gestion sg
-        SET ciudad = data.ciudad
-        FROM unnest(:serials, :ciudades) AS data(serial, ciudad)
-        WHERE sg.serial   = data.serial
-          AND sg.planilla = :planilla
-          AND sg.ciudad IS DISTINCT FROM data.ciudad
-    """).bindparams(
-        bindparam("serials",  type_=ARRAY(String)),
-        bindparam("ciudades", type_=ARRAY(String)),
-    )
-    result = await db.execute(sql, {"serials": serials, "ciudades": ciudades, "planilla": planilla})
-    await db.commit()
-    return result.rowcount
+async def fetch_ciudades_planilla(planilla: str) -> list[tuple[str, str | None]]:
+    """[(serial, ciudad1), ...] de la planilla en bases_web.histo (PLANILLAS_FUENTE=bases_web)."""
+    return await asyncio.to_thread(_fetch_ciudades_sync, planilla)
