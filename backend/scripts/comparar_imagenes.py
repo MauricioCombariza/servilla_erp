@@ -16,6 +16,7 @@ import argparse
 import asyncio
 import time
 from collections import Counter, defaultdict
+from datetime import date, timedelta
 
 from sqlalchemy import text
 
@@ -41,8 +42,8 @@ async def main(dias: int, n: int, muestra: int) -> None:
         c = await db.connection()
         seriales = [r[0] for r in await c.execute(text("""
             SELECT serial FROM seriales_gestion
-             WHERE f_esc >= current_date - :dias ORDER BY random() LIMIT :n
-        """), {"dias": dias, "n": n})]
+             WHERE f_esc >= :desde ORDER BY random() LIMIT :n
+        """), {"desde": date.today() - timedelta(days=dias), "n": n})]
         print(f"Seriales de /planillas de los últimos {dias} días en la muestra: {len(seriales)}")
 
         tot = Counter()
