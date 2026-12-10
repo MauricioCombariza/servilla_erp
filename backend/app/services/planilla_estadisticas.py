@@ -17,8 +17,8 @@ Diferencias con el legado, a propósito:
   compania.cs_plani); aquí también, con upper(trim(...)) como la migración 071;
 - cuenta guías (una fila por serial) en vez de sumar nro_imp_g, que operacion.guias no trae;
 - por orden muestra el promedio de días (el legado mostraba la suma; el total sí era promedio);
-- las columnas de GPS (q_gps, n_d_gps) salen de /u/admin2/retorno/lote_ubi.dbf, que todavía no
-  se replica: van en None hasta que el replicador lo copie.
+- sin las columnas de GPS (q_gps, n_d_gps, de /u/admin2/retorno/lote_ubi.dbf): según el
+  usuario, lote_ubi ya no se usa (2026-12-10).
 
 No lee columnas personales (nombre, cédula, dirección, teléfono): no descifra nada ni se
 registra en audit.accesos.
@@ -45,8 +45,6 @@ class FilaOrden(BaseModel):
     entregas: int
     pendientes: int
     dias_entrega_prom: float | None
-    gps: int | None = None
-    dias_gps_prom: float | None = None
 
 
 class EstadisticasPlanilla(BaseModel):

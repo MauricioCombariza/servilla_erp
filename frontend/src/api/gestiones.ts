@@ -90,8 +90,6 @@ export interface EstadisticaOrden {
   entregas: number;
   pendientes: number;
   dias_entrega_prom: number | null;
-  gps: number | null;
-  dias_gps_prom: number | null;
 }
 
 /** Opción 9 del menú `plan` del SCO (PLA_EST): estadísticas de una planilla-lleva. */
@@ -106,6 +104,26 @@ export interface EstadisticasPlanilla {
   pct_pendiente: number;
   excluidas_cajonera: number;
   festivos_fuente: string;
+}
+
+export interface SectorLleva {
+  cod_sec: string;
+  sector_digitado: string;
+  guias: number;
+  ordenes: string[];
+}
+
+/** Opción 4 del menú `plan` del SCO, solo consulta: qué se llevaría el operador. */
+export interface VistaPreviaLleva {
+  cod_men: string;
+  operador: string | null;
+  sectores_ant: string[];
+  sectores_digitados: string[];
+  descartados: string[];
+  sin_homologos: string[];
+  homologos: Record<string, string[]>;
+  sectores: SectorLleva[];
+  total_guias: number;
 }
 
 export const gestionesApi = {
@@ -132,6 +150,9 @@ export const gestionesApi = {
     planilla?: string;
     mensajero_id?: number;
   }) => api.get<PlanillaResumen[]>("/gestiones/planillas/resumen", { params }),
+
+  vistaPreviaLleva: (body: { cod_men: string; sectores: string[]; ordenes?: string[] }) =>
+    api.post<VistaPreviaLleva>("/gestiones/planillas/lleva/vista-previa", body),
 
   estadisticasPlanilla: (planilla: string, cod_men?: string) =>
     api.get<EstadisticasPlanilla>(
