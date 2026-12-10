@@ -1,6 +1,7 @@
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -29,6 +30,7 @@ from app.schemas.gestiones import (
 )
 from app.services.excel_utils import XLSX_MEDIA_TYPE
 from app.services.planilla_estadisticas import EstadisticasPlanilla, estadisticas
+from app.services.planilla_lleva import SinSecUni, VistaPreviaLleva, vista_previa
 from app.services.planillas_service import (
     bloquear_planilla,
     bloquear_por_rango,
@@ -147,6 +149,26 @@ async def get_ciudades_planilla(
     _=_auth,
 ):
     return await ciudades_planilla(planilla, db)
+
+
+class VistaPreviaLlevaRequest(BaseModel):
+    cod_men: str = Field(..., min_length=1, max_length=4)
+    sectores: list[str] = Field(..., min_length=1, max_length=200)
+    ordenes: list[str] = Field(default_factory=list, max_length=200)
+
+
+@router.post("/planillas/lleva/vista-previa", response_model=VistaPreviaLleva)
+async def post_vista_previa_lleva(
+    body: VistaPreviaLlevaRequest,
+    db: AsyncSession = Depends(get_db),
+    _=_auth,
+):
+    """Opción 4 del menú `plan` del SCO, solo consulta: qué guías de cajonera se llevaría el
+    operador con esos sectores (homólogos de sec_uni). La planilla se genera en el SCO."""
+    try:
+        return await vista_previa(await db.connection(), body.cod_men, body.sectores, body.ordenes)
+    except SinSecUni:
+        raise HTTPException(status_code=503, detail="La tabla de sectores (sec_uni) no está replicada")
 
 
 @router.get("/planillas/{planilla}/estadisticas", response_model=EstadisticasPlanilla)

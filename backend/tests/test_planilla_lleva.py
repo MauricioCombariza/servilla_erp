@@ -1,0 +1,92 @@
+"""Opción 4 del menú `plan`: vista previa de la planilla-lleva (solo consulta)."""
+from itertools import count
+
+import pytest
+from sqlalchemy import text
+
+from app.config import settings
+from app.database import AsyncSessionLocal
+from app.services import planilla_lleva as pl
+
+_recno = count(1)
+
+
+def test_normalizar_sectores_como_el_legado():
+    assert pl.normalizar_sectores(["12", " 7 ", "A1", "0", "012", "", "1234"]) == (
+        ["012", "007", "234"], ["A1", "0"])
+
+
+async def _sql(q: str, **p):
+    async with AsyncSessionLocal() as db:
+        r = await db.execute(text(q), p)
+        await db.commit()
+        return r
+
+
+async def _guia(serial, cod_sec, retorno="j", ret_esc="i", orden="125001"):
+    await _sql("""
+        INSERT INTO operacion.guias (serial, tabla_legacy, recno_legacy, hash_legacy, orden, cod_sec,
+                                     retorno, ret_esc)
+        VALUES (:s, 'guia9901', :r, 0, :o, :c, :ret, :esc)
+    """, s=serial, r=next(_recno), o=orden, c=cod_sec, ret=retorno, esc=ret_esc)
+
+
+@pytest.fixture
+async def cajonera():
+    await _sql("TRUNCATE operacion.guias")
+    await _sql("DROP TABLE IF EXISTS legacy.sec_uni")
+    await _sql("""CREATE TABLE legacy.sec_uni (_recno integer PRIMARY KEY, _hash bigint NOT NULL DEFAULT 0,
+                  _borrado boolean NOT NULL DEFAULT false, cod_sec text, sec_hom text)""")
+    # 012 → homólogos 012A y 012B; 020 → 020; 099 no tiene; la fila borrada no cuenta
+    await _sql("""INSERT INTO legacy.sec_uni (_recno, cod_sec, sec_hom, _borrado) VALUES
+                  (1, '012A', '012', false), (2, '012B', '012', false), (3, '020', '020', false),
+                  (4, '099X', '099', true)""")
+    await _guia("LL01", "012A")
+    await _guia("LL02", "012A 01", orden="125002")
+    await _guia("LL03", "012B")
+    await _guia("LL04", "012B", retorno="l")             # ya se la lleva otro: no cuenta
+    await _guia("LL05", "020")
+    await _guia("LL06", "021")                           # otro sector
+    await _guia("LL07", "012A", ret_esc="E")             # ya entregada por escáner
+    yield
+    await _sql("TRUNCATE operacion.guias")
+    await _sql("DROP TABLE IF EXISTS legacy.sec_uni")
+
+
+async def _vp(sectores, ordenes=None):
+    async with AsyncSessionLocal() as db:
+        return await pl.vista_previa(await db.connection(), "0123", sectores, ordenes)
+
+
+@pytest.mark.skipif(settings.environment != "test", reason="borra tablas: solo en bases de prueba")
+async def test_sectores_homologos_y_conteo(cajonera):
+    r = await _vp(["12", "20", "99", "AB"])
+    assert r.sectores_digitados == ["012", "020", "099"]
+    assert r.descartados == ["AB"]
+    assert r.sin_homologos == ["099"]
+    assert r.homologos["012"] == ["012A", "012B"]
+    por = {s.cod_sec: (s.sector_digitado, s.guias, s.ordenes) for s in r.sectores}
+    assert por == {
+        "012A": ("012", 1, ["125001"]),
+        "012A 01": ("012", 1, ["125002"]),
+        "012B": ("012", 1, ["125001"]),
+        "020": ("020", 1, ["125001"]),
+    }
+    assert r.total_guias == 4
+
+
+@pytest.mark.skipif(settings.environment != "test", reason="borra tablas: solo en bases de prueba")
+async def test_filtro_por_orden_y_endpoint(cajonera, client):
+    r = await _vp(["12"], ordenes=["125002"])
+    assert r.total_guias == 1 and r.sectores[0].cod_sec == "012A 01"
+
+    login = await client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
+    h = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    r = await client.post("/api/gestiones/planillas/lleva/vista-previa", headers=h,
+                          json={"cod_men": "0123", "sectores": ["12", "20"]})
+    assert r.status_code == 200 and r.json()["total_guias"] == 4
+
+    await _sql("DROP TABLE legacy.sec_uni")
+    r = await client.post("/api/gestiones/planillas/lleva/vista-previa", headers=h,
+                          json={"cod_men": "0123", "sectores": ["12"]})
+    assert r.status_code == 503
