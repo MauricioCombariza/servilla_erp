@@ -28,6 +28,7 @@ from app.schemas.gestiones import (
     SerialGestionUpdate,
 )
 from app.services.excel_utils import XLSX_MEDIA_TYPE
+from app.services.planilla_estadisticas import EstadisticasPlanilla, estadisticas
 from app.services.planillas_service import (
     bloquear_planilla,
     bloquear_por_rango,
@@ -146,6 +147,21 @@ async def get_ciudades_planilla(
     _=_auth,
 ):
     return await ciudades_planilla(planilla, db)
+
+
+@router.get("/planillas/{planilla}/estadisticas", response_model=EstadisticasPlanilla)
+async def get_estadisticas_planilla(
+    planilla: str = Path(...),
+    cod_men: str | None = Query(None, max_length=4),
+    db: AsyncSession = Depends(get_db),
+    _=_auth,
+):
+    """Opción 9 del menú `plan` del SCO: guías, entregas, devoluciones y días hábiles por orden
+    de una planilla-lleva, desde operacion.guias (ver services/planilla_estadisticas.py)."""
+    r = await estadisticas(await db.connection(), planilla, cod_men)
+    if r is None:
+        raise HTTPException(status_code=404, detail="No hay guías con esa planilla")
+    return r
 
 
 @router.post("/planillas/{planilla}/fix-precios-cero", response_model=RecalcularResult)
