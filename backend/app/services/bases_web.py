@@ -341,3 +341,46 @@ async def fetch_pendientes_courier(codigos: list[int], dias_corte: int = 60) -> 
 async def fetch_ciudades_planilla(planilla: str) -> list[tuple[str, str | None]]:
     """[(serial, ciudad1), ...] de la planilla en bases_web.histo (PLANILLAS_FUENTE=bases_web)."""
     return await asyncio.to_thread(_fetch_ciudades_sync, planilla)
+
+
+# Columnas de histo que usa updateDashboard.py para armar dashboard.csv (Flujo 3 de la carga
+# masiva). Solo las que necesita gestion_guias.transformar_dashboard: ninguna es personal.
+_COLUMNAS_DASHBOARD = (
+    "serial", "orden", "no_entidad", "f_emi", "f_esc", "ciudad1", "cod_sec", "planilla",
+    "lot_esc", "cod_men", "retorno", "ret_esc", "motivo", "courrier",
+)
+
+
+def _fetch_histo_dashboard_sync(corte: str) -> list[dict]:
+    """Filas de histo con la misma consulta (filtro y orden) que updateDashboard.py.
+
+    `corte` va con puntos ('YYYY.MM.DD'), igual que histo.f_emi/f_esc (VARCHAR). A diferencia
+    de las demás funciones de este módulo, un error se propaga: la usa el comparador
+    (scripts/comparar_gestion.py), que no debe confundir "no se pudo leer" con "histo vacío".
+    """
+    dsn = _parse_dsn()
+    if not dsn:
+        raise RuntimeError("BASES_WEB_URL no está configurado")
+    conn = pymysql.connect(
+        **dsn, cursorclass=pymysql.cursors.DictCursor, connect_timeout=10, read_timeout=600,
+    )
+    with conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT {", ".join(_COLUMNAS_DASHBOARD)} FROM histo
+                 WHERE f_emi >= %s OR f_esc >= %s
+                 ORDER BY GREATEST(
+                     COALESCE(CAST(NULLIF(TRIM(planilla), '') AS UNSIGNED), 0),
+                     COALESCE(CAST(NULLIF(TRIM(lot_esc),  '') AS UNSIGNED), 0)
+                 ) DESC,
+                 CAST(NULLIF(TRIM(orden), '') AS SIGNED) DESC
+                """,
+                (corte, corte),
+            )
+            return cur.fetchall()
+
+
+async def fetch_histo_dashboard(dias: int = 60) -> list[dict]:
+    corte = (date.today() - timedelta(days=dias)).strftime("%Y.%m.%d")
+    return await asyncio.to_thread(_fetch_histo_dashboard_sync, corte)

@@ -40,15 +40,15 @@ from app.routers.paquetes_estancados import router as paquetes_estancados_router
 from app.routers.seguimiento import router as seguimiento_router
 from app.routers.tiempo_entrega import router as tiempo_entrega_router
 from app.config import settings
-from app.database import engine
+from app.database import AsyncSessionLocal, engine
 from app.services.imile_automation import imile_automation
 from app.services.imile_sesion import imile_sesion
-from app.services import etl_guias
+from app.services import etl_guias, gestion_guias
 
 # Sin configurar, Python solo muestra WARNING o más: el avance del tracking de iMile (INFO)
 # no se veía en `docker logs` y no había cómo saber si estaba corriendo (2026-11-20).
 # Lo mismo para el ETL de operacion.guias.
-for _nombre in ("app.services.imile_tracking", "app.services.etl_guias"):
+for _nombre in ("app.services.imile_tracking", "app.services.etl_guias", "app.services.gestion_guias"):
     _log = logging.getLogger(_nombre)
     if not _log.handlers:
         _manejador = logging.StreamHandler()
@@ -60,14 +60,16 @@ for _nombre in ("app.services.imile_tracking", "app.services.etl_guias"):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    etl = None
+    tareas = []
     if settings.etl_guias_activo and settings.environment != "test":
-        etl = asyncio.create_task(etl_guias.ciclo(engine))
+        tareas.append(asyncio.create_task(etl_guias.ciclo(engine)))
+        # Gestión de seriales desde operacion.guias: solo actúa con GESTION_FUENTE=guias
+        tareas.append(asyncio.create_task(gestion_guias.ciclo(AsyncSessionLocal)))
     yield
-    if etl is not None:
-        etl.cancel()
+    for tarea in tareas:
+        tarea.cancel()
         with suppress(asyncio.CancelledError):
-            await etl
+            await tarea
     await imile_automation.shutdown()
     await imile_sesion.cerrar()
     await engine.dispose()

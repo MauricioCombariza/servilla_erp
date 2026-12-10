@@ -816,7 +816,18 @@ async def procesar_csv(
     """Procesa el archivo por chunks. `origen` = contenido en bytes o ruta en disco."""
     if _es_flujo_carryt_entrega(_peek_columnas(origen, filename)):
         return await _procesar_carryt_entrega(origen, filename, db)
+    return await procesar_chunks(_iter_chunks(origen, filename), db)
 
+
+async def procesar_chunks(
+    chunks: Iterator[pd.DataFrame],
+    db: AsyncSession,
+) -> CargaMasivaResult:
+    """Flujos 1-3 sobre DataFrames ya leídos (columnas en texto, como las deja read_csv).
+
+    La usan procesar_csv (archivo subido) y gestion_guias (Flujo 3 armado desde
+    operacion.guias en vez de dashboard.csv): misma lógica, mismos filtros y mismo upsert.
+    """
     errores: list[str] = []
     total_filas = 0
     filas_ignoradas = 0
@@ -832,7 +843,6 @@ async def procesar_csv(
     ) = await _cargar_maestros(db)
 
     es_imile: bool | None = None
-    chunks = _iter_chunks(origen, filename)
 
     while True:
         try:

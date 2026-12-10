@@ -1,0 +1,222 @@
+"""Flujo 3 de la carga masiva (gestión de seriales) armado desde operacion.guias.
+
+Hasta ahora el Flujo 3 llegaba como dashboard.csv: updateDashboard.py (en el PC de
+Mauricio) leía bases_web.histo por internet, le aplicaba unos ajustes y el archivo se
+subía a mano a POST /ordenes/carga-masiva. Desde el 2026-12-09 la MariaDB del WEB solo
+acepta al VPS (FortiGate, política 27), así que ese script ya no corre desde fuera.
+
+Este módulo hace lo mismo dentro del ERP:
+- lee las mismas columnas de operacion.guias (al día cada 10 min, sin descifrar nada:
+  ninguna columna es personal), con el mismo filtro y el mismo orden que la consulta a histo;
+- les aplica `transformar_dashboard`, que es un port línea a línea de updateDashboard.py;
+- pasa el resultado por un CSV en memoria y se lo da a ordenes_service.procesar_chunks,
+  así que el ERP recibe exactamente lo que recibiría si se subiera el archivo.
+
+**Paridad primero.** updateDashboard.py tiene tres errores que deciden si una guía entra
+como Entrega o como Devolución (y con eso, lo que se factura):
+1. busca `retorno == '0'` (cero) en vez de la letra `'o'` (dirección errada);
+2. las llaves del mapeo `*DEV_` no llevan el espacio que trae cod_sec (`*DEV_ 1`);
+3. compara `estado == 0` (número) cuando el valor es el texto `'0'`: el mapeo nunca se aplica.
+Con `corregir=False` (lo que usa la carga) se reproducen tal cual, para que cambiar la fuente
+no cambie la facturación. `corregir=True` solo lo usa scripts/comparar_gestion.py para contar
+cuántas guías cambiarían; corregirlo de verdad es una decisión aparte.
+
+GESTION_FUENTE (config.py): "csv" (por defecto) deja todo como está; "guias" corre la
+actualización a diario a las 03:35 (Bogotá), después de la corrida completa del ETL.
+POST /ordenes/actualizar-desde-guias la corre a mano con cualquiera de los dos valores.
+"""
+from __future__ import annotations
+
+import asyncio
+import io
+import logging
+from collections.abc import Iterator
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import numpy as np
+import pandas as pd
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import settings
+from app.schemas.ordenes import CargaMasivaResult
+from app.services import ordenes_service
+
+log = logging.getLogger(__name__)
+
+ZONA = ZoneInfo("America/Bogota")
+DIAS_VENTANA = 60  # igual que updateDashboard.py --dias (default)
+HORA_DIARIA = (3, 35)  # después de la corrida completa del ETL (03:05)
+
+# Mapeo de updateDashboard.py tal cual (sin el espacio que trae cod_sec: error 2).
+MAPEO_DEV = {
+    "*DEV_1": "Traslado",
+    "*DEV_2": "Direccion Errad",
+    "*DEV_5": "Dir Incompleta",
+    "*DEV_17": "Desconocido",
+    "*DEV_21": "Inconsistente",
+    "*DEV_22": "Rehusada",
+    "*DEV_33": "Dir Incompleta",
+    "*DEV_36": "Zona Alto Riesg",
+    "*DEV_48": "No Cubrimiento",
+}
+_NACIONALES = (300, 591, 730)
+
+# Columnas que deja dashboard.csv y que lee el Flujo 3 (ordenes_service._COLUMNAS_UTILES).
+COLUMNAS_SALIDA = (
+    "serial", "orden", "no_entidad", "f_emi", "f_esc", "ciudad1", "colum_ciudad",
+    "estado", "planilla", "cod_men", "courrier",
+)
+
+# Misma consulta que updateDashboard.py sobre histo: f_emi o f_esc dentro de la ventana, y el
+# mismo orden (importa: f_emi inválida se rellena con la de la fila anterior). En Postgres los
+# NULL van primero con DESC; MySQL los pone al final, de ahí el NULLS LAST.
+_SQL_GUIAS = text("""
+    SELECT serial, orden, no_entidad, f_emi, f_esc, ciudad1, cod_sec, planilla, lot_esc,
+           cod_men, retorno, ret_esc, motivo, datos_cliente->>'courrier' AS courrier
+      FROM operacion.guias
+     WHERE f_emi >= :corte OR f_esc >= :corte
+     ORDER BY GREATEST(
+                  COALESCE(substring(btrim(planilla) from '^[0-9]+')::bigint, 0),
+                  COALESCE(substring(btrim(lot_esc)  from '^[0-9]+')::bigint, 0)
+              ) DESC,
+              substring(btrim(orden) from '^-?[0-9]+')::bigint DESC NULLS LAST
+""")
+
+_SQL_COURIER_EXTERNO = text(
+    "SELECT codigo FROM personal WHERE tipo_personal = 'courier_externo'"
+)
+
+
+def _norm_cod_sec(v: object) -> str:
+    return "".join(str(v).split()).upper() if isinstance(v, str) else ""
+
+
+def transformar_dashboard(
+    df: pd.DataFrame,
+    courier_externo: set[int],
+    *,
+    corregir: bool = False,
+    hoy: pd.Timestamp | None = None,
+) -> pd.DataFrame:
+    """Port de updateDashboard.connect() desde la lectura hasta el to_csv.
+
+    `df` trae las columnas de histo (o de operacion.guias) en el orden de la consulta.
+    Devuelve COLUMNAS_SALIDA con los tipos que escribiría el script (fechas datetime,
+    cod_men entero); `a_csv` las deja como texto.
+    """
+    df = df.copy()
+    hoy = (hoy or pd.Timestamp.today()).normalize()
+
+    df["f_emi"] = pd.to_datetime(df["f_emi"], errors="coerce")
+    df["f_esc"] = pd.to_datetime(df["f_esc"], errors="coerce")
+
+    # Fechas futuras (errores de digitación) → NaT; f_emi se rellena con la fila anterior,
+    # f_esc no (decide el período de tarifa: mejor que el ERP descarte la fila).
+    df.loc[df["f_emi"] > hoy, "f_emi"] = pd.NaT
+    df["f_emi"] = df["f_emi"].ffill()
+    df.loc[df["f_esc"] > hoy, "f_esc"] = pd.NaT
+
+    df["serial"] = df["serial"].astype(str)
+    df["cod_men"] = pd.to_numeric(df["cod_men"], errors="coerce").fillna(0).astype(int)
+
+    # courier_externo usa la planilla; mensajeros y el resto, lot_esc.
+    df["planilla"] = np.where(df["cod_men"].isin(courier_externo), df["planilla"], df["lot_esc"])
+    df["colum_ciudad"] = np.where(
+        df["cod_men"].isin(_NACIONALES) | (df["cod_men"] >= 1000), "nacional", "local"
+    )
+
+    df["retorno"] = df["retorno"].astype(str)
+    df["ret_esc"] = df["ret_esc"].astype(str)
+    dir_errada = "o" if corregir else "0"  # error 1
+    df["estado"] = np.where(
+        df["retorno"].isin(["D"]) | df["ret_esc"].isin(["D"]), df["motivo"],
+        np.where(
+            df["retorno"].isin([dir_errada]), "Dirección Errada",
+            np.where(df["retorno"].isin(["E"]) | df["ret_esc"].isin(["E"]), "Entrega", "0"),
+        ),
+    )
+    if corregir:  # errores 2 y 3: el mapeo *DEV_ sí se aplica, con o sin espacio
+        sin_estado = df["estado"] == "0"
+        mapeado = df.loc[sin_estado, "cod_sec"].map(_norm_cod_sec).map(MAPEO_DEV)
+        df.loc[sin_estado, "estado"] = mapeado.fillna("0")
+
+    return df[list(COLUMNAS_SALIDA)]
+
+
+def a_csv(df: pd.DataFrame) -> pd.DataFrame:
+    """Ida y vuelta por CSV en memoria: deja los valores como los lee la carga de un archivo
+    (read_csv dtype=str: vacíos como NaN, fechas 'YYYY-MM-DD', enteros sin '.0')."""
+    return pd.read_csv(io.StringIO(df.to_csv(index=False)), dtype=str)
+
+
+async def cargar_courier_externo(db: AsyncSession) -> set[int]:
+    codigos: set[int] = set()
+    for (codigo,) in await db.execute(_SQL_COURIER_EXTERNO):
+        try:
+            codigos.add(int(codigo))
+        except (TypeError, ValueError):
+            pass  # códigos no numéricos (p. ej. 'CE99') no aplican a cod_men
+    return codigos
+
+
+async def leer_guias(db: AsyncSession, dias: int = DIAS_VENTANA) -> pd.DataFrame:
+    corte = date.today() - timedelta(days=dias)
+    res = await db.execute(_SQL_GUIAS, {"corte": corte})
+    return pd.DataFrame(res.fetchall(), columns=list(res.keys()))
+
+
+async def filas_dashboard(
+    db: AsyncSession, dias: int = DIAS_VENTANA, *, corregir: bool = False,
+) -> pd.DataFrame:
+    """Lo que tendría dashboard.csv, armado desde operacion.guias y ya en texto."""
+    crudo = await leer_guias(db, dias)
+    courier_externo = await cargar_courier_externo(db)
+    return a_csv(transformar_dashboard(crudo, courier_externo, corregir=corregir))
+
+
+def _en_bloques(df: pd.DataFrame) -> Iterator[pd.DataFrame]:
+    for i in range(0, len(df), ordenes_service.CHUNK_FILAS):
+        yield df.iloc[i:i + ordenes_service.CHUNK_FILAS]
+
+
+async def actualizar_desde_guias(
+    db: AsyncSession, dias: int = DIAS_VENTANA,
+) -> CargaMasivaResult:
+    """La carga masiva del Flujo 3 sin archivo: misma lógica que subir dashboard.csv."""
+    df = await filas_dashboard(db, dias)
+    log.info("gestion_guias: %d filas de operacion.guias (ventana %d días)", len(df), dias)
+    return await ordenes_service.procesar_chunks(_en_bloques(df), db)
+
+
+def _espera(ahora: datetime) -> float:
+    proxima = ahora.replace(hour=HORA_DIARIA[0], minute=HORA_DIARIA[1], second=0, microsecond=0)
+    if proxima <= ahora:
+        proxima += timedelta(days=1)
+    return (proxima - ahora).total_seconds()
+
+
+async def ciclo(session_factory) -> None:
+    """A diario a las 03:35 (Bogotá) corre actualizar_desde_guias si GESTION_FUENTE=guias.
+
+    La bandera se lee en cada vuelta: cambiarla en infra/.env y recrear el backend basta.
+    """
+    log.info("gestion_guias: ciclo iniciado (diario %02d:%02d)", *HORA_DIARIA)
+    while True:
+        await asyncio.sleep(_espera(datetime.now(ZONA)))
+        if settings.gestion_fuente != "guias":
+            continue
+        try:
+            async with session_factory() as db:
+                r = await actualizar_desde_guias(db)
+            log.info(
+                "gestion_guias: filas=%d ignoradas=%d nuevos=%d actualizados=%d "
+                "bloqueados=%d errores=%d",
+                r.total_filas, r.filas_ignoradas, r.seriales_nuevos,
+                r.seriales_actualizados, r.seriales_bloqueados, len(r.errores),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("gestion_guias: la actualización falló; se reintenta mañana")
