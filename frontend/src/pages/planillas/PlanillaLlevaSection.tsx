@@ -54,8 +54,9 @@ export function PlanillaLlevaSection() {
       </h2>
       <p className="text-xs text-gray-500 mb-3">
         Opción 4 del menú <span className="font-mono">plan</span>. Muestra qué guías de cajonera se
-        llevaría el operador con esos sectores (incluye los homólogos de sec_uni). La planilla se
-        sigue generando en el SCO.
+        llevaría el operador con esos sectores (incluye los homólogos de sec_uni). Con{" "}
+        <span className="font-mono">ANT</span> trae los sectores guardados del operador, como en el
+        SCO. La planilla se sigue generando en el SCO.
       </p>
       <form
         onSubmit={(e) => { e.preventDefault(); consulta.mutate(); }}
@@ -71,7 +72,7 @@ export function PlanillaLlevaSection() {
         />
         <input
           type="text"
-          placeholder="Sectores: 12, 20, 31"
+          placeholder="Sectores: 12, 20 o ANT"
           value={sectores}
           onChange={(e) => setSectores(e.target.value)}
           className="flex-1 min-w-[200px] border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-primary outline-none"
@@ -106,6 +107,9 @@ export function PlanillaLlevaSection() {
               {data.operador ? ` · ${data.operador}` : " · no está en Personal"}
             </span>
             <span>Sectores: {data.sectores_digitados.join(", ") || "—"}</span>
+            {data.sectores_ant.length > 0 && (
+              <span>ANT trajo: {data.sectores_ant.join(", ")}</span>
+            )}
           </div>
           {(data.descartados.length > 0 || data.sin_homologos.length > 0) && (
             <div className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mb-2">

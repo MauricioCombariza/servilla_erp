@@ -17,8 +17,11 @@ el maestro de la cajonera y de las planillas. Este módulo solo deja ver antes q
 cada operador. Cuando el ERP sea el maestro (Ola 2, ver
 actualizacion_programa/docs/diseno_ola2_planillas.md), aquí va la generación.
 
+`ANT` entre los sectores trae los guardados para el operador en /datos/guias/sec_gru.dbf
+(legacy.sec_gru, replicada desde el 2026-12-10), como `appe from sec_gru for cod_men=wcod_ope`.
+Pasan por la misma regla: los no numéricos (_NORTE, _VIP, *DEV_18…) se descartan.
+
 Diferencias con el legado:
-- `ANT` (traer los sectores guardados del operador en sec_gru) no está: sec_gru no se replica.
 - Cuenta guías (una fila por serial) en vez de sumar nro_imp_g.
 - Se puede filtrar por órdenes. El legado las pide pero no las usa al buscar.
 
@@ -44,6 +47,7 @@ class SectorLleva(BaseModel):
 class VistaPreviaLleva(BaseModel):
     cod_men: str
     operador: str | None
+    sectores_ant: list[str]
     sectores_digitados: list[str]
     descartados: list[str]
     sin_homologos: list[str]
@@ -52,8 +56,8 @@ class VistaPreviaLleva(BaseModel):
     total_guias: int
 
 
-class SinSecUni(Exception):
-    """legacy.sec_uni no está replicada en esta base."""
+class SinTabla(Exception):
+    """Una tabla de legacy que se necesita (sec_uni, sec_gru) no está replicada en esta base."""
 
 
 _SQL_HOMOLOGOS = text("""
@@ -69,6 +73,12 @@ _SQL_GUIAS = text("""
        AND btrim(cod_sec) LIKE ANY(:patrones)
        AND (cardinality(CAST(:ordenes AS text[])) = 0 OR btrim(orden) = ANY(:ordenes))
      GROUP BY 1, 2
+""")
+
+_SQL_SEC_GRU = text("""
+    SELECT btrim(cod_sec) AS cod_sec FROM legacy.sec_gru
+     WHERE NOT _borrado AND ltrim(btrim(cod_men), '0') = ltrim(:c, '0') AND btrim(cod_sec) <> ''
+     ORDER BY _recno
 """)
 
 _SQL_OPERADOR = text("SELECT nombre_completo FROM personal WHERE codigo = :c LIMIT 1")
@@ -91,6 +101,16 @@ def normalizar_sectores(digitados: list[str]) -> tuple[list[str], list[str]]:
     return validos, descartados
 
 
+async def _leer(conn: AsyncConnection, sql, params: dict, tabla: str) -> list:
+    try:
+        async with conn.begin_nested():
+            return (await conn.execute(sql, params)).all()
+    except Exception as e:  # tabla no replicada (UndefinedTable)
+        if f"legacy.{tabla}" in str(e) or f'"{tabla}"' in str(e):
+            raise SinTabla(tabla) from e
+        raise
+
+
 def _like(prefijo: str) -> str:
     return re.sub(r"([\\%_])", r"\\\1", prefijo[:6]) + "%"
 
@@ -99,18 +119,16 @@ async def vista_previa(
     conn: AsyncConnection, cod_men: str, sectores: list[str], ordenes: list[str] | None = None,
 ) -> VistaPreviaLleva:
     cod = (cod_men or "").strip()
-    validos, descartados = normalizar_sectores(sectores)
+    ant: list[str] = []
+    if any((s or "").strip().upper() == "ANT" for s in sectores):
+        ant = [f.cod_sec for f in await _leer(conn, _SQL_SEC_GRU, {"c": cod}, "sec_gru")]
+    pedidos = [s for s in sectores if (s or "").strip().upper() != "ANT"] + ant
+    validos, descartados = normalizar_sectores(pedidos)
     ords = sorted({o.strip() for o in (ordenes or []) if o and o.strip()})
 
     homologos: dict[str, list[str]] = {s: [] for s in validos}
     if validos:
-        try:
-            async with conn.begin_nested():
-                filas = (await conn.execute(_SQL_HOMOLOGOS, {"s": validos})).all()
-        except Exception as e:  # tabla no replicada (UndefinedTable)
-            if "sec_uni" in str(e):
-                raise SinSecUni from e
-            raise
+        filas = await _leer(conn, _SQL_HOMOLOGOS, {"s": validos}, "sec_uni")
         for f in filas:
             if f.cod_sec not in homologos[f.sector]:
                 homologos[f.sector].append(f.cod_sec)
@@ -144,7 +162,7 @@ async def vista_previa(
     ]
     operador = (await conn.execute(_SQL_OPERADOR, {"c": cod})).scalar() if cod else None
     return VistaPreviaLleva(
-        cod_men=cod, operador=operador, sectores_digitados=validos, descartados=descartados,
+        cod_men=cod, operador=operador, sectores_ant=ant, sectores_digitados=validos, descartados=descartados,
         sin_homologos=sin_homologos, homologos=homologos, sectores=filas_sec,
         total_guias=sum(s.guias for s in filas_sec),
     )

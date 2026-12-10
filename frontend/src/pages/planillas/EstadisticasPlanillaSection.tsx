@@ -128,7 +128,6 @@ export function EstadisticasPlanillaSection() {
           <p className="text-[11px] text-gray-400 mt-2">
             Días hábiles desde la lleva hasta la entrega, sin festivos (
             {data.festivos_fuente === "legacy.fechas" ? "almanaque del SCO" : "calendario de Colombia"}).
-            GPS: pendiente de replicar <span className="font-mono">lote_ubi</span>.
           </p>
         </>
       )}

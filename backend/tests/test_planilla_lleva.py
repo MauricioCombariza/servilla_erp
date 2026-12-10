@@ -35,6 +35,12 @@ async def _guia(serial, cod_sec, retorno="j", ret_esc="i", orden="125001"):
 async def cajonera():
     await _sql("TRUNCATE operacion.guias")
     await _sql("DROP TABLE IF EXISTS legacy.sec_uni")
+    await _sql("DROP TABLE IF EXISTS legacy.sec_gru")
+    await _sql("""CREATE TABLE legacy.sec_gru (_recno integer PRIMARY KEY, _hash bigint NOT NULL DEFAULT 0,
+                  _borrado boolean NOT NULL DEFAULT false, cod_men text, cod_sec text)""")
+    # el operador 123 (sin ceros a la izquierda, como en el SCO) tiene guardados 12, 20 y _VIP
+    await _sql("""INSERT INTO legacy.sec_gru (_recno, cod_men, cod_sec) VALUES
+                  (1, '123', '12'), (2, '123', '20'), (3, '123', '_VIP'), (4, '999', '30')""")
     await _sql("""CREATE TABLE legacy.sec_uni (_recno integer PRIMARY KEY, _hash bigint NOT NULL DEFAULT 0,
                   _borrado boolean NOT NULL DEFAULT false, cod_sec text, sec_hom text)""")
     # 012 → homólogos 012A y 012B; 020 → 020; 099 no tiene; la fila borrada no cuenta
@@ -51,6 +57,7 @@ async def cajonera():
     yield
     await _sql("TRUNCATE operacion.guias")
     await _sql("DROP TABLE IF EXISTS legacy.sec_uni")
+    await _sql("DROP TABLE IF EXISTS legacy.sec_gru")
 
 
 async def _vp(sectores, ordenes=None):
@@ -90,3 +97,12 @@ async def test_filtro_por_orden_y_endpoint(cajonera, client):
     r = await client.post("/api/gestiones/planillas/lleva/vista-previa", headers=h,
                           json={"cod_men": "0123", "sectores": ["12"]})
     assert r.status_code == 503
+
+
+@pytest.mark.skipif(settings.environment != "test", reason="borra tablas: solo en bases de prueba")
+async def test_ant_trae_los_sectores_del_operador(cajonera):
+    r = await _vp(["ant"])
+    assert r.sectores_ant == ["12", "20", "_VIP"]
+    assert r.sectores_digitados == ["012", "020"]
+    assert r.descartados == ["_VIP"]
+    assert r.total_guias == 4

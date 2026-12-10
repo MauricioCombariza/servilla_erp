@@ -30,7 +30,7 @@ from app.schemas.gestiones import (
 )
 from app.services.excel_utils import XLSX_MEDIA_TYPE
 from app.services.planilla_estadisticas import EstadisticasPlanilla, estadisticas
-from app.services.planilla_lleva import SinSecUni, VistaPreviaLleva, vista_previa
+from app.services.planilla_lleva import SinTabla, VistaPreviaLleva, vista_previa
 from app.services.planillas_service import (
     bloquear_planilla,
     bloquear_por_rango,
@@ -167,8 +167,8 @@ async def post_vista_previa_lleva(
     operador con esos sectores (homólogos de sec_uni). La planilla se genera en el SCO."""
     try:
         return await vista_previa(await db.connection(), body.cod_men, body.sectores, body.ordenes)
-    except SinSecUni:
-        raise HTTPException(status_code=503, detail="La tabla de sectores (sec_uni) no está replicada")
+    except SinTabla as e:
+        raise HTTPException(status_code=503, detail=f"La tabla {e} del SCO no está replicada")
 
 
 @router.get("/planillas/{planilla}/estadisticas", response_model=EstadisticasPlanilla)

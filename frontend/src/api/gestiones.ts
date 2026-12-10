@@ -90,8 +90,6 @@ export interface EstadisticaOrden {
   entregas: number;
   pendientes: number;
   dias_entrega_prom: number | null;
-  gps: number | null;
-  dias_gps_prom: number | null;
 }
 
 /** Opción 9 del menú `plan` del SCO (PLA_EST): estadísticas de una planilla-lleva. */
@@ -119,6 +117,7 @@ export interface SectorLleva {
 export interface VistaPreviaLleva {
   cod_men: string;
   operador: string | null;
+  sectores_ant: string[];
   sectores_digitados: string[];
   descartados: string[];
   sin_homologos: string[];
