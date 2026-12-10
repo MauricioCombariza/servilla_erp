@@ -73,6 +73,37 @@ func (s Samba) binario() string {
 	return s.Binario
 }
 
+// Comando corre un comando de smbclient (ls, get, put, rename) sobre el recurso y devuelve lo
+// que imprimió. Lo usa el puente de la planilla-lleva, que sí escribe, pero solo en su recurso
+// [erp_lleva]. Error si smbclient falla o si imprime un NT_STATUS_ (a veces sale con 0).
+func (s Samba) Comando(ctx context.Context, recurso, comando string) (string, error) {
+	espera := s.Espera
+	if espera == 0 {
+		espera = 30 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, espera)
+	defer cancel()
+	args, err := s.args(recurso, comando)
+	if err != nil {
+		return "", err
+	}
+	var out bytes.Buffer
+	cmd := exec.CommandContext(ctx, s.binario(), args...)
+	cmd.Stdout, cmd.Stderr = &out, &out
+	err = cmd.Run()
+	texto := out.String()
+	if err == nil && strings.Contains(texto, "NT_STATUS_") {
+		err = errors.New("NT_STATUS")
+	}
+	if err != nil {
+		return texto, fmt.Errorf("smbclient %s: %v: %s", strings.Fields(comando)[0], err, strings.TrimSpace(texto))
+	}
+	return texto, nil
+}
+
+// Citar pone comillas a una ruta para un comando de smbclient.
+func Citar(r string) string { return citar(r) }
+
 // comillas para el comando de smbclient (las rutas del SCO no llevan comillas)
 func citar(r string) string {
 	return `"` + strings.ReplaceAll(r, "/", `\`) + `"`

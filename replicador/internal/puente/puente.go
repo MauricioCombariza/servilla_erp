@@ -1,0 +1,286 @@
+// Package puente lleva las planillas-lleva creadas en el ERP al SCO y trae su resultado
+// (Ola 2, mientras el SCO sea el maestro de la cajonera).
+//
+// Cada ciclo (unos 30 s):
+//  1. Sube cada envío nuevo de <esquema>.lleva_salida como lleva_<id>.txt al recurso [erp_lleva]
+//     (/datos/guias/erp_lleva/). Primero lo marca como entregado (así el ERP ya no lo puede
+//     anular); si la subida falla, lo desmarca. Nunca sube un envío que ya tenga .apl o .res allá:
+//     plan_erp_auto.prg lo aplicaría dos veces.
+//  2. Copia cada lleva_<id>.res nuevo (resultado del aplicador) a <esquema>.lleva_resultado.
+//  3. Copia vivo.txt (latido del aplicador) a <esquema>.latido; visto_en solo cambia si el
+//     contenido cambió, así el reloj del SCO no importa.
+//
+// El replicador solo escribe en el esquema puente y en esa carpeta del SCO.
+// Ver actualizacion_programa/docs/puente_planilla_lleva.md.
+package puente
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"servilla/replicador/internal/fuente"
+)
+
+// Carpeta del SCO donde se dejan los envíos y se leen los resultados.
+type Carpeta interface {
+	Listar(ctx context.Context, patron string) ([]string, error) // nombres que cumplen el patrón (*)
+	Leer(ctx context.Context, nombre string) ([]byte, error)
+	Escribir(ctx context.Context, nombre string, datos []byte) error // atómico: temporal + renombrar
+}
+
+type Puente struct {
+	Carpeta Carpeta
+	Pool    *pgxpool.Pool
+	Esquema string // "puente"
+	Log     *slog.Logger
+}
+
+type Resumen struct {
+	Subidos, Resultados int
+	Latido              string
+}
+
+var nombreRes = regexp.MustCompile(`^lleva_(\d+)\.res$`)
+
+func (p Puente) t(tabla string) string {
+	e := p.Esquema
+	if e == "" {
+		e = "puente"
+	}
+	return pgx.Identifier{e, tabla}.Sanitize()
+}
+
+// Ciclo hace una vuelta completa. Un error en un envío no detiene los demás.
+func (p Puente) Ciclo(ctx context.Context) (Resumen, error) {
+	var r Resumen
+	n, err := p.subir(ctx)
+	r.Subidos = n
+	if err != nil {
+		return r, err
+	}
+	if r.Resultados, err = p.resultados(ctx); err != nil {
+		return r, err
+	}
+	r.Latido, err = p.latido(ctx)
+	return r, err
+}
+
+func (p Puente) subir(ctx context.Context) (int, error) {
+	filas, err := p.Pool.Query(ctx, "SELECT id, archivo FROM "+p.t("lleva_salida")+
+		" WHERE entregado_en IS NULL ORDER BY id")
+	if err != nil {
+		return 0, err
+	}
+	type envio struct {
+		id      int
+		archivo string
+	}
+	envios, err := pgx.CollectRows(filas, func(f pgx.CollectableRow) (envio, error) {
+		var e envio
+		return e, f.Scan(&e.id, &e.archivo)
+	})
+	if err != nil || len(envios) == 0 {
+		return 0, err
+	}
+	subidos := 0
+	for _, e := range envios {
+		base := "lleva_" + strconv.Itoa(e.id)
+		// Reclamarlo primero: desde aquí el ERP ya no lo anula.
+		tag, err := p.Pool.Exec(ctx, "UPDATE "+p.t("lleva_salida")+
+			" SET entregado_en = now() WHERE id = $1 AND entregado_en IS NULL", e.id)
+		if err != nil {
+			return subidos, err
+		}
+		if tag.RowsAffected() == 0 {
+			continue // lo anularon entre la consulta y aquí
+		}
+		ya, err := p.Carpeta.Listar(ctx, base+".*")
+		ya = sinTemporales(ya)
+		if err == nil && len(ya) > 0 {
+			p.Log.Warn("puente: el envío ya estaba en el SCO, no se vuelve a subir", "id", e.id, "archivos", ya)
+			continue
+		}
+		if err == nil {
+			err = p.Carpeta.Escribir(ctx, base+".txt", []byte(e.archivo))
+		}
+		if err != nil {
+			p.Log.Error("puente: no se pudo subir el envío", "id", e.id, "error", err)
+			_, _ = p.Pool.Exec(ctx, "UPDATE "+p.t("lleva_salida")+" SET entregado_en = NULL WHERE id = $1", e.id)
+			continue
+		}
+		subidos++
+		p.Log.Info("puente: envío subido al SCO", "id", e.id)
+	}
+	return subidos, nil
+}
+
+func (p Puente) resultados(ctx context.Context) (int, error) {
+	nombres, err := p.Carpeta.Listar(ctx, "lleva_*.res")
+	if err != nil {
+		return 0, err
+	}
+	ids := map[int]string{}
+	for _, n := range nombres {
+		if m := nombreRes.FindStringSubmatch(strings.ToLower(n)); m != nil {
+			id, _ := strconv.Atoi(m[1])
+			ids[id] = n
+		}
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	lista := make([]int, 0, len(ids))
+	for id := range ids {
+		lista = append(lista, id)
+	}
+	filas, err := p.Pool.Query(ctx, "SELECT id FROM "+p.t("lleva_resultado")+" WHERE id = ANY($1)", lista)
+	if err != nil {
+		return 0, err
+	}
+	vistos, err := pgx.CollectRows(filas, pgx.RowTo[int])
+	if err != nil {
+		return 0, err
+	}
+	for _, id := range vistos {
+		delete(ids, id)
+	}
+	nuevos := 0
+	for id, nombre := range ids {
+		datos, err := p.Carpeta.Leer(ctx, nombre)
+		if err != nil {
+			p.Log.Error("puente: no se pudo leer el resultado", "archivo", nombre, "error", err)
+			continue
+		}
+		linea := strings.TrimSpace(strings.SplitN(string(datos), "\n", 2)[0])
+		tag, err := p.Pool.Exec(ctx, "INSERT INTO "+p.t("lleva_resultado")+" (id, linea) SELECT $1, $2"+
+			" WHERE EXISTS (SELECT 1 FROM "+p.t("lleva_salida")+" WHERE id = $1) ON CONFLICT (id) DO NOTHING",
+			id, linea)
+		if err != nil {
+			return nuevos, err
+		}
+		if tag.RowsAffected() > 0 {
+			nuevos++
+			p.Log.Info("puente: resultado del SCO", "id", id, "linea", linea)
+		}
+	}
+	return nuevos, nil
+}
+
+func (p Puente) latido(ctx context.Context) (string, error) {
+	datos, err := p.Carpeta.Leer(ctx, "vivo.txt")
+	if err != nil {
+		return "", nil // aún no ha corrido el aplicador: el ERP lo muestra detenido
+	}
+	valor := strings.TrimSpace(string(datos))
+	_, err = p.Pool.Exec(ctx, "INSERT INTO "+p.t("latido")+" AS l (clave, valor, visto_en, leido_en)"+
+		" VALUES ('aplicador_lleva', $1, now(), now()) ON CONFLICT (clave) DO UPDATE SET"+
+		" visto_en = CASE WHEN l.valor IS DISTINCT FROM excluded.valor THEN now() ELSE l.visto_en END,"+
+		" valor = excluded.valor, leido_en = now()", valor)
+	return valor, err
+}
+
+// sinTemporales quita los .tx_ que pudo dejar una subida a medias: esos se vuelven a subir.
+func sinTemporales(nombres []string) []string {
+	out := nombres[:0]
+	for _, n := range nombres {
+		if !strings.HasSuffix(strings.ToLower(n), ".tx_") {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// ── Carpetas ──────────────────────────────────────────────────────────────────────────────────
+
+// Samba: la carpeta es un recurso del SCO por smbclient.
+type Samba struct {
+	S       fuente.Samba
+	Recurso string
+}
+
+// "  lleva_12.res     A       31  Thu Dec 10 16:38:17 2026"
+var lineaLs = regexp.MustCompile(`^\s+(\S+)\s+[A-Z]*\s+\d+\s+\w{3} \w{3}\s+\d+ \d\d:\d\d:\d\d \d{4}\s*$`)
+
+func (s Samba) Listar(ctx context.Context, patron string) ([]string, error) {
+	out, err := s.S.Comando(ctx, s.Recurso, "ls "+fuente.Citar(patron))
+	if err != nil {
+		if strings.Contains(out, "NT_STATUS_NO_SUCH_FILE") {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var nombres []string
+	for _, l := range strings.Split(out, "\n") {
+		if m := lineaLs.FindStringSubmatch(l); m != nil && m[1] != "." && m[1] != ".." {
+			nombres = append(nombres, m[1])
+		}
+	}
+	return nombres, nil
+}
+
+func (s Samba) Leer(ctx context.Context, nombre string) ([]byte, error) {
+	dir, err := os.MkdirTemp("", "puente-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	local := filepath.Join(dir, "x")
+	if _, err := s.S.Comando(ctx, s.Recurso, "get "+fuente.Citar(nombre)+" "+local); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(local)
+}
+
+func (s Samba) Escribir(ctx context.Context, nombre string, datos []byte) error {
+	dir, err := os.MkdirTemp("", "puente-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	local := filepath.Join(dir, "x")
+	if err := os.WriteFile(local, datos, 0o600); err != nil {
+		return err
+	}
+	// Se sube con otra extensión y se renombra: plan_erp_auto.prg solo toma *.txt completos.
+	tmp := strings.TrimSuffix(nombre, filepath.Ext(nombre)) + ".tx_"
+	if _, err := s.S.Comando(ctx, s.Recurso, "put "+local+" "+fuente.Citar(tmp)); err != nil {
+		return err
+	}
+	if _, err := s.S.Comando(ctx, s.Recurso, "rename "+fuente.Citar(tmp)+" "+fuente.Citar(nombre)); err != nil {
+		return fmt.Errorf("renombrar %s: %w", tmp, err)
+	}
+	return nil
+}
+
+// Local: una carpeta del disco (pruebas, o el recurso ya montado).
+type Local struct{ Dir string }
+
+func (l Local) Listar(_ context.Context, patron string) ([]string, error) {
+	m, err := filepath.Glob(filepath.Join(l.Dir, patron))
+	out := make([]string, 0, len(m))
+	for _, x := range m {
+		out = append(out, filepath.Base(x))
+	}
+	return out, err
+}
+
+func (l Local) Leer(_ context.Context, nombre string) ([]byte, error) {
+	return os.ReadFile(filepath.Join(l.Dir, nombre))
+}
+
+func (l Local) Escribir(_ context.Context, nombre string, datos []byte) error {
+	tmp := filepath.Join(l.Dir, strings.TrimSuffix(nombre, filepath.Ext(nombre))+".tx_")
+	if err := os.WriteFile(tmp, datos, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(l.Dir, nombre))
+}

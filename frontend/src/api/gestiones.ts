@@ -126,7 +126,7 @@ export interface VistaPreviaLleva {
   total_guias: number;
 }
 
-/** Envío de planilla-lleva al SCO: el ERP arma la lista, plan_erp.prg la aplica en el SCO. */
+/** Planilla-lleva creada en el ERP: el replicador la sube al SCO y plan_erp_auto.prg la aplica. */
 export interface EnvioLleva {
   id: number;
   cod_men: string;
@@ -135,10 +135,19 @@ export interface EnvioLleva {
   quitados: string[];
   guias: number;
   creado_en: string;
-  anulado: boolean;
-  estado: "pendiente" | "aplicado" | "anulado";
-  aplicadas: number;
-  planillas: string[];
+  estado: "en_cola" | "en_sco" | "aplicado" | "rechazado" | "error" | "anulado";
+  planilla: string | null;
+  aplicadas: number | null;
+  omitidas: number | null;
+  mensaje: string | null;
+  entregado_en: string | null;
+  resuelto_en: string | null;
+}
+
+export interface EstadoAplicador {
+  activo: boolean;
+  visto_en: string | null;
+  valor: string | null;
 }
 
 export const gestionesApi = {
@@ -174,8 +183,7 @@ export const gestionesApi = {
 
   enviosLleva: () => api.get<EnvioLleva[]>("/gestiones/planillas/lleva/envios"),
 
-  archivoEnvioLleva: (id: number) =>
-    api.get(`/gestiones/planillas/lleva/envios/${id}/archivo`, { responseType: "blob" }),
+  aplicadorLleva: () => api.get<EstadoAplicador>("/gestiones/planillas/lleva/aplicador"),
 
   anularEnvioLleva: (id: number) => api.post(`/gestiones/planillas/lleva/envios/${id}/anular`),
 
