@@ -60,24 +60,27 @@ func TestPuente(t *testing.T) {
 	}
 	exec("INSERT INTO " + esquema + ".lleva_salida (id, archivo) VALUES (1, 'uno'), (2, 'dos'), (3, 'tres')")
 	// El 3 ya lo había aplicado el SCO (quedó .apl): no se vuelve a subir.
-	os.WriteFile(filepath.Join(dir, "lleva_3.apl"), []byte("tres"), 0o644)
+	os.WriteFile(filepath.Join(dir, "ll000003.apl"), []byte("tres"), 0o644)
 	// El 2 quedó a medias en una subida anterior: se sube igual.
-	os.WriteFile(filepath.Join(dir, "lleva_2.tx_"), []byte("d"), 0o644)
+	os.WriteFile(filepath.Join(dir, "ll000002.tx_"), []byte("d"), 0o644)
 
 	r, err := p.Ciclo(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if puente.Base(123) != "ll000123" || len(puente.Base(999999)) != 8 {
+		t.Fatalf("nombre base: %s", puente.Base(123))
+	}
 	if r.Subidos != 2 {
 		t.Fatalf("subidos = %d, esperaba 2", r.Subidos)
 	}
-	for id, want := range map[string]string{"lleva_1.txt": "uno", "lleva_2.txt": "dos"} {
+	for id, want := range map[string]string{"ll000001.txt": "uno", "ll000002.txt": "dos"} {
 		b, err := os.ReadFile(filepath.Join(dir, id))
 		if err != nil || string(b) != want {
 			t.Fatalf("%s = %q, %v", id, b, err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(dir, "lleva_3.txt")); err == nil {
+	if _, err := os.Stat(filepath.Join(dir, "ll000003.txt")); err == nil {
 		t.Fatal("el 3 no se debía subir")
 	}
 	var pendientes int
@@ -87,8 +90,8 @@ func TestPuente(t *testing.T) {
 	}
 
 	// El aplicador del SCO deja resultados y latido
-	os.WriteFile(filepath.Join(dir, "lleva_1.res"), []byte("OK|412345|10|2|Planilla aplicada\r\n"), 0o644)
-	os.WriteFile(filepath.Join(dir, "lleva_99.res"), []byte("OK|1|1|0|de otro"), 0o644) // no es de este ERP
+	os.WriteFile(filepath.Join(dir, "ll000001.res"), []byte("OK|412345|10|2|Planilla aplicada\r\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "ll000099.res"), []byte("OK|1|1|0|de otro"), 0o644) // no es de este ERP
 	os.WriteFile(filepath.Join(dir, "vivo.txt"), []byte("20261210 12:00:00"), 0o644)
 	if r, err = p.Ciclo(ctx); err != nil {
 		t.Fatal(err)

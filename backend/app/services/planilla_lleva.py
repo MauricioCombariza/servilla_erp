@@ -221,7 +221,7 @@ async def vista_previa(
 # el replicador (en la LAN del SCO) lo sube a /datos/guias/erp_lleva/ por el recurso [erp_lleva].
 # Allá plan_erp.prg vuelve a verificar cada guía (retorno j, ret_esc i, con el registro
 # bloqueado), numera con compania.cs_plani y escribe guía, lote_apl y planilla.his igual que
-# plan_fis.prg. Su resultado (lleva_<id>.res) y su latido (vivo.txt) vuelven por el replicador a
+# plan_fis.prg. Su resultado (llNNNNNN.res) y su latido (vivo.txt) vuelven por el replicador a
 # puente.lleva_resultado y puente.latido. Ver actualizacion_programa/docs/puente_planilla_lleva.md.
 
 ANCHO_COD_MEN = 4
