@@ -44,11 +44,13 @@ async def cajonera():
     await _sql("""INSERT INTO legacy.sec_gru (_recno, cod_men, cod_sec) VALUES
                   (1, '123', '12'), (2, '123', '20'), (3, '123', '_VIP'), (4, '999', '30')""")
     await _sql("""CREATE TABLE legacy.sec_uni (_recno integer PRIMARY KEY, _hash bigint NOT NULL DEFAULT 0,
-                  _borrado boolean NOT NULL DEFAULT false, cod_sec text, sec_hom text)""")
+                  _borrado boolean NOT NULL DEFAULT false, cod_sec text, sec_hom text,
+                  alias text, localidad text, definicion text)""")
     # 012 → homólogos 012A y 012B; 020 → 020; 099 no tiene; la fila borrada no cuenta
-    await _sql("""INSERT INTO legacy.sec_uni (_recno, cod_sec, sec_hom, _borrado) VALUES
-                  (1, '012A', '012', false), (2, '012B', '012', false), (3, '020', '020', false),
-                  (4, '099X', '099', true)""")
+    await _sql("""INSERT INTO legacy.sec_uni (_recno, cod_sec, sec_hom, _borrado, alias, localidad, definicion)
+                  VALUES (1, '012A', '012', false, '08.04', 'USAQUEN', 'CALLE 150-159'),
+                         (2, '012B', '012', false, '08.04', 'USAQUEN', 'CALLE 140-149'),
+                         (3, '020', '020', false, '', '', ''), (4, '099X', '099', true, '', '', '')""")
     await _guia("LL01", "012A")
     await _guia("LL02", "012A 01", orden="125002")
     await _guia("LL03", "012B")
@@ -82,6 +84,11 @@ async def test_sectores_homologos_y_conteo(cajonera):
         "020": ("020", 1, ["125001"]),
     }
     assert r.total_guias == 4
+    d = {x.sector: x for x in r.detalle_sectores}
+    assert [h.cod_sec for h in d["012"].homologos] == ["012A", "012B"]
+    # 012: 3 en cajonera (j/i) y 1 en j ya escaneada (LL07, ret_esc E): no se lleva, como en el SCO
+    assert (d["012"].guias_cajonera, d["012"].guias_j_escaneadas) == (3, 1)
+    assert d["099"].homologos == []
 
 
 @pytest.mark.skipif(settings.environment != "test", reason="borra tablas: solo en bases de prueba")

@@ -177,6 +177,40 @@ export function PlanillaLlevaSection() {
               )}
             </div>
           )}
+          {data.detalle_sectores.length > 0 && (
+            <div className="grid gap-2 sm:grid-cols-2 mb-3">
+              {data.detalle_sectores.map((d) => (
+                <div key={d.sector} className="border border-gray-200 rounded-lg px-3 py-2 text-xs">
+                  <div className="font-semibold text-gray-800">
+                    Sector <span className="font-mono">{d.sector}</span>
+                    {d.alias && <span className="font-normal text-gray-500"> · {d.alias}</span>}
+                    {d.localidad && <span className="font-normal text-gray-500"> · {d.localidad}</span>}
+                    <span className="float-right font-normal">
+                      {d.guias_cajonera.toLocaleString()} en cajonera
+                    </span>
+                  </div>
+                  {d.homologos.length > 0 ? (
+                    <ul className="mt-1 text-gray-600">
+                      {d.homologos.map((h) => (
+                        <li key={h.cod_sec}>
+                          <span className="font-mono">{h.cod_sec}</span>
+                          {h.definicion && <span className="text-gray-400"> — {h.definicion}</span>}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="mt-1 text-amber-700">Sin homólogos en sec_uni.</p>
+                  )}
+                  {d.guias_cajonera === 0 && d.guias_j_escaneadas > 0 && (
+                    <p className="mt-1 text-amber-700">
+                      Hay {d.guias_j_escaneadas.toLocaleString()} guías de este sector en cajonera (j), pero ya
+                      tienen escáner (entrega o devolución): no se llevan, igual que en el SCO.
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
           {data.sectores.length === 0 ? (
             <p className="text-sm text-gray-400">No hay guías en cajonera para esos sectores.</p>
           ) : (
