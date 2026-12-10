@@ -126,6 +126,21 @@ export interface VistaPreviaLleva {
   total_guias: number;
 }
 
+/** Envío de planilla-lleva al SCO: el ERP arma la lista, plan_erp.prg la aplica en el SCO. */
+export interface EnvioLleva {
+  id: number;
+  cod_men: string;
+  operador: string | null;
+  sectores: string[];
+  quitados: string[];
+  guias: number;
+  creado_en: string;
+  anulado: boolean;
+  estado: "pendiente" | "aplicado" | "anulado";
+  aplicadas: number;
+  planillas: string[];
+}
+
 export const gestionesApi = {
   list: (params?: {
     planilla?: string;
@@ -153,6 +168,16 @@ export const gestionesApi = {
 
   vistaPreviaLleva: (body: { cod_men: string; sectores: string[]; ordenes?: string[] }) =>
     api.post<VistaPreviaLleva>("/gestiones/planillas/lleva/vista-previa", body),
+
+  crearEnvioLleva: (body: { cod_men: string; sectores: string[]; ordenes?: string[]; quitar?: string[] }) =>
+    api.post<EnvioLleva>("/gestiones/planillas/lleva/envios", body),
+
+  enviosLleva: () => api.get<EnvioLleva[]>("/gestiones/planillas/lleva/envios"),
+
+  archivoEnvioLleva: (id: number) =>
+    api.get(`/gestiones/planillas/lleva/envios/${id}/archivo`, { responseType: "blob" }),
+
+  anularEnvioLleva: (id: number) => api.post(`/gestiones/planillas/lleva/envios/${id}/anular`),
 
   estadisticasPlanilla: (planilla: string, cod_men?: string) =>
     api.get<EstadisticasPlanilla>(

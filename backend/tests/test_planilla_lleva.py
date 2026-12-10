@@ -23,17 +23,18 @@ async def _sql(q: str, **p):
         return r
 
 
-async def _guia(serial, cod_sec, retorno="j", ret_esc="i", orden="125001"):
+async def _guia(serial, cod_sec, retorno="j", ret_esc="i", orden="125001", tabla="guia9901"):
     await _sql("""
         INSERT INTO operacion.guias (serial, tabla_legacy, recno_legacy, hash_legacy, orden, cod_sec,
                                      retorno, ret_esc)
-        VALUES (:s, 'guia9901', :r, 0, :o, :c, :ret, :esc)
-    """, s=serial, r=next(_recno), o=orden, c=cod_sec, ret=retorno, esc=ret_esc)
+        VALUES (:s, :t, :r, 0, :o, :c, :ret, :esc)
+    """, s=serial, t=tabla, r=next(_recno), o=orden, c=cod_sec, ret=retorno, esc=ret_esc)
 
 
 @pytest.fixture
 async def cajonera():
     await _sql("TRUNCATE operacion.guias")
+    await _sql("TRUNCATE operacion.lleva_envios RESTART IDENTITY CASCADE")
     await _sql("DROP TABLE IF EXISTS legacy.sec_uni")
     await _sql("DROP TABLE IF EXISTS legacy.sec_gru")
     await _sql("""CREATE TABLE legacy.sec_gru (_recno integer PRIMARY KEY, _hash bigint NOT NULL DEFAULT 0,
@@ -106,3 +107,40 @@ async def test_ant_trae_los_sectores_del_operador(cajonera):
     assert r.sectores_digitados == ["012", "020"]
     assert r.descartados == ["_VIP"]
     assert r.total_guias == 4
+
+
+@pytest.mark.skipif(settings.environment != "test", reason="borra tablas: solo en bases de prueba")
+async def test_envio_al_sco_archivo_y_estado(cajonera, client):
+    await _guia("LL08", "012A", tabla="guia2512")          # mismo sector, otro periodo
+    login = await client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
+    h = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    r = await client.post("/api/gestiones/planillas/lleva/envios", headers=h,
+                          json={"cod_men": "0123", "sectores": ["12", "20"], "quitar": ["020"]})
+    assert r.status_code == 201, r.text
+    env = r.json()
+    assert env["guias"] == 4 and env["estado"] == "pendiente" and env["quitados"] == ["020"]
+
+    r = await client.get(f"/api/gestiones/planillas/lleva/envios/{env['id']}/archivo", headers=h)
+    assert r.status_code == 200
+    lineas = r.content.split(b"\r\n")
+    assert lineas[-1] == b"" and len(lineas) == 5
+    assert all(len(x) == 38 for x in lineas[:-1])
+    assert lineas[0] == b"0123" + b"2512" + b"LL08".ljust(30)
+    assert {x[8:].strip() for x in lineas[:-1]} == {b"LL08", b"LL01", b"LL02", b"LL03"}
+
+    # El SCO aplicó (lo trae el replicador): las guías quedan en 'l' con la planilla y el operador.
+    await _sql("""UPDATE operacion.guias SET retorno = 'l', planilla = ' 412345', cod_men = '0123',
+                  f_lleva = current_date WHERE serial IN ('LL01', 'LL02')""")
+    r = await client.get("/api/gestiones/planillas/lleva/envios", headers=h)
+    e = r.json()[0]
+    assert (e["estado"], e["aplicadas"], e["planillas"]) == ("aplicado", 2, ["412345"])
+
+    # Sin guías: 422. Anular: 204 y el archivo ya no se entrega.
+    r = await client.post("/api/gestiones/planillas/lleva/envios", headers=h,
+                          json={"cod_men": "0123", "sectores": ["99"]})
+    assert r.status_code == 422
+    assert (await client.post(f"/api/gestiones/planillas/lleva/envios/{env['id']}/anular",
+                              headers=h)).status_code == 204
+    assert (await client.get(f"/api/gestiones/planillas/lleva/envios/{env['id']}/archivo",
+                             headers=h)).status_code == 404

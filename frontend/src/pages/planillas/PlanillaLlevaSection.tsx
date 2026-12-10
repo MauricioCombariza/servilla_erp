@@ -1,12 +1,28 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { Truck } from "lucide-react";
-import { gestionesApi, type VistaPreviaLleva } from "@/api/gestiones";
+import { Download, Send, Truck } from "lucide-react";
+import { gestionesApi, type EnvioLleva, type VistaPreviaLleva } from "@/api/gestiones";
 
 /** "12, 20 31" → ["12", "20", "31"] */
 function lista(texto: string): string[] {
   return texto.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
 }
+
+async function descargarArchivo(id: number) {
+  const r = await gestionesApi.archivoEnvioLleva(id);
+  const url = URL.createObjectURL(r.data as Blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `lleva_${id}.txt`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+const ESTADO_CLASE: Record<EnvioLleva["estado"], string> = {
+  pendiente: "bg-amber-100 text-amber-800",
+  aplicado: "bg-green-100 text-green-800",
+  anulado: "bg-gray-100 text-gray-500",
+};
 
 /**
  * Opción 4 del menú `plan` del SCO ("Planilla-LLevas Operadores", plan_fis.prg), solo consulta:
@@ -31,6 +47,31 @@ export function PlanillaLlevaSection() {
     onSuccess: () => setQuitados(new Set()),
   });
   const data: VistaPreviaLleva | undefined = consulta.data;
+  const qc = useQueryClient();
+  const envios = useQuery({
+    queryKey: ["lleva-envios"],
+    queryFn: () => gestionesApi.enviosLleva().then((r) => r.data),
+    refetchInterval: 60_000,
+  });
+  const enviar = useMutation({
+    mutationFn: () =>
+      gestionesApi
+        .crearEnvioLleva({
+          cod_men: codMen.trim(),
+          sectores: lista(sectores),
+          ordenes: lista(ordenes),
+          quitar: [...quitados],
+        })
+        .then((r) => r.data),
+    onSuccess: async (env) => {
+      await descargarArchivo(env.id);
+      qc.invalidateQueries({ queryKey: ["lleva-envios"] });
+    },
+  });
+  const anular = useMutation({
+    mutationFn: (id: number) => gestionesApi.anularEnvioLleva(id),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["lleva-envios"] }),
+  });
 
   const totalLlevar = useMemo(
     () => (data?.sectores ?? []).filter((s) => !quitados.has(s.cod_sec)).reduce((t, s) => t + s.guias, 0),
@@ -56,7 +97,9 @@ export function PlanillaLlevaSection() {
         Opción 4 del menú <span className="font-mono">plan</span>. Muestra qué guías de cajonera se
         llevaría el operador con esos sectores (incluye los homólogos de sec_uni). Con{" "}
         <span className="font-mono">ANT</span> trae los sectores guardados del operador, como en el
-        SCO. La planilla se sigue generando en el SCO.
+        SCO. <b>Enviar al SCO</b> descarga el archivo del envío: guárdalo en{" "}
+        <span className="font-mono">H:\datos\guias\erp_lleva\</span> y aplícalo en el SCO con{" "}
+        <span className="font-mono">plan</span> → "Aplicar planilla del ERP". El SCO pone el número.
       </p>
       <form
         onSubmit={(e) => { e.preventDefault(); consulta.mutate(); }}
@@ -163,9 +206,84 @@ export function PlanillaLlevaSection() {
                   </tr>
                 </tbody>
               </table>
+              <div className="flex items-center gap-3 mt-3">
+                <button
+                  type="button"
+                  onClick={() => enviar.mutate()}
+                  disabled={totalLlevar === 0 || enviar.isPending}
+                  className="flex items-center gap-1.5 px-4 py-2 text-sm bg-primary hover:bg-primary-hover text-white rounded-lg font-medium disabled:opacity-50"
+                >
+                  <Send size={14} /> {enviar.isPending ? "Enviando…" : `Enviar al SCO (${totalLlevar.toLocaleString()} guías)`}
+                </button>
+                {enviar.data && (
+                  <span className="text-xs text-green-700">
+                    Envío <b>#{enviar.data.id}</b> creado: guarda <span className="font-mono">lleva_{enviar.data.id}.txt</span> en{" "}
+                    <span className="font-mono">H:\datos\guias\erp_lleva\</span> y aplícalo en el SCO.
+                  </span>
+                )}
+                {enviar.isError && <span className="text-xs text-red-600">No se pudo crear el envío.</span>}
+              </div>
             </div>
           )}
         </>
+      )}
+
+      {(envios.data?.length ?? 0) > 0 && (
+        <div className="mt-4 border-t pt-3">
+          <h3 className="text-xs font-semibold text-gray-700 mb-2">Envíos al SCO</h3>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs min-w-[640px]">
+              <thead>
+                <tr className="text-left text-gray-500 border-b">
+                  <th className="py-1.5 pr-3">#</th>
+                  <th className="py-1.5 pr-3">Fecha</th>
+                  <th className="py-1.5 pr-3">Operador</th>
+                  <th className="py-1.5 pr-3">Sectores</th>
+                  <th className="py-1.5 pr-3 text-right">Guías</th>
+                  <th className="py-1.5 pr-3">Estado</th>
+                  <th className="py-1.5 pr-3">Planilla</th>
+                  <th className="py-1.5 pr-3" />
+                </tr>
+              </thead>
+              <tbody>
+                {envios.data!.map((e) => (
+                  <tr key={e.id} className="border-b border-gray-100">
+                    <td className="py-1.5 pr-3 font-mono">{e.id}</td>
+                    <td className="py-1.5 pr-3">{new Date(e.creado_en).toLocaleString("es-CO", { dateStyle: "short", timeStyle: "short" })}</td>
+                    <td className="py-1.5 pr-3"><span className="font-mono">{e.cod_men}</span>{e.operador ? ` · ${e.operador}` : ""}</td>
+                    <td className="py-1.5 pr-3 text-gray-500">{e.sectores.join(", ")}</td>
+                    <td className="py-1.5 pr-3 text-right">
+                      {e.estado === "aplicado" ? `${e.aplicadas.toLocaleString()} / ` : ""}{e.guias.toLocaleString()}
+                    </td>
+                    <td className="py-1.5 pr-3">
+                      <span className={`px-2 py-0.5 rounded-full text-[11px] ${ESTADO_CLASE[e.estado]}`}>{e.estado}</span>
+                    </td>
+                    <td className="py-1.5 pr-3 font-mono">{e.planillas.join(", ") || "—"}</td>
+                    <td className="py-1.5 pr-3 whitespace-nowrap">
+                      {e.estado === "pendiente" && (
+                        <>
+                          <button type="button" onClick={() => descargarArchivo(e.id)} className="text-primary hover:underline mr-3 inline-flex items-center gap-1">
+                            <Download size={12} /> Archivo
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => { if (confirm(`¿Anular el envío #${e.id}?`)) anular.mutate(e.id); }}
+                            className="text-red-600 hover:underline"
+                          >
+                            Anular
+                          </button>
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="text-[11px] text-gray-400 mt-2">
+            "Aplicado" aparece cuando el replicador trae las guías ya en "lleva" con ese operador (unos 10 minutos).
+          </p>
+        </div>
       )}
     </div>
   );

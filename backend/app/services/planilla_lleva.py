@@ -166,3 +166,125 @@ async def vista_previa(
         sin_homologos=sin_homologos, homologos=homologos, sectores=filas_sec,
         total_guias=sum(s.guias for s in filas_sec),
     )
+
+
+# ── Puente al SCO: envíos de planilla-lleva (Ola 2, mientras el SCO sea el maestro) ──────────────
+#
+# El ERP arma la lista de guías y la guarda como un envío. El archivo del envío se deja en
+# H:\datos\guias\erp_lleva\lleva_<id>.txt y en el SCO lo aplica plan_erp.prg (opción del menú
+# `plan`): vuelve a verificar cada guía (retorno j, ret_esc i), numera con compania.cs_plani y
+# escribe guía, lote_apl y planilla.his igual que plan_fis.prg. El ERP no escribe en el SCO; ve el
+# resultado por el replicador (guías en 'l' con la planilla y el operador del envío).
+
+ANCHO_COD_MEN = 4
+ANCHO_PERIODO = 4
+ANCHO_SERIAL = 30
+
+
+class EnvioLleva(BaseModel):
+    id: int
+    cod_men: str
+    operador: str | None = None
+    sectores: list[str]
+    quitados: list[str]
+    guias: int
+    creado_en: str
+    anulado: bool
+    estado: str                 # pendiente | aplicado | anulado
+    aplicadas: int              # guías del envío que ya están en 'l' con ese operador
+    planillas: list[str]        # números que les puso el SCO
+
+
+class EnvioVacio(Exception):
+    """No quedó ninguna guía para enviar."""
+
+
+_SQL_GUIAS_ENVIO = text("""
+    SELECT DISTINCT ON (btrim(serial)) btrim(serial) AS serial,
+           substr(tabla_legacy, 5) AS periodo, btrim(cod_sec) AS cod_sec, btrim(orden) AS orden
+      FROM operacion.guias
+     WHERE btrim(retorno) = 'j' AND btrim(ret_esc) = 'i'
+       AND tabla_legacy LIKE 'guia%' AND btrim(serial) <> ''
+       AND btrim(cod_sec) = ANY(:secs)
+       AND (cardinality(CAST(:ordenes AS text[])) = 0 OR btrim(orden) = ANY(:ordenes))
+     ORDER BY btrim(serial), tabla_legacy DESC
+""")
+
+
+async def crear_envio(
+    conn: AsyncConnection, cod_men: str, sectores: list[str], ordenes: list[str] | None,
+    quitar: list[str] | None, usuario_id: int | None,
+) -> EnvioLleva:
+    vp = await vista_previa(conn, cod_men, sectores, ordenes)
+    quitados = sorted({(q or "").strip() for q in (quitar or []) if (q or "").strip()})
+    secs = [s.cod_sec for s in vp.sectores if s.cod_sec not in quitados]
+    ords = sorted({o.strip() for o in (ordenes or []) if o and o.strip()})
+    filas = (await conn.execute(_SQL_GUIAS_ENVIO, {"secs": secs, "ordenes": ords})).all() if secs else []
+    filas = [f for f in filas if len(f.serial) <= ANCHO_SERIAL and len(f.periodo) == ANCHO_PERIODO]
+    if not filas:
+        raise EnvioVacio
+    eid = (await conn.execute(text("""
+        INSERT INTO operacion.lleva_envios (cod_men, sectores, quitados, ordenes, guias, creado_por)
+        VALUES (:c, :s, :q, :o, :n, :u) RETURNING id
+    """), {"c": vp.cod_men, "s": [s for s in sectores if (s or "").strip()], "q": quitados,
+           "o": ords, "n": len(filas), "u": usuario_id})).scalar_one()
+    await conn.execute(text("""
+        INSERT INTO operacion.lleva_envio_guias (envio_id, serial, periodo, cod_sec, orden)
+        SELECT :e, * FROM unnest(CAST(:se AS text[]), CAST(:pe AS text[]), CAST(:cs AS text[]),
+                                 CAST(:od AS text[]))
+    """), {"e": eid, "se": [f.serial for f in filas], "pe": [f.periodo for f in filas],
+           "cs": [f.cod_sec for f in filas], "od": [f.orden for f in filas]})
+    return (await listar_envios(conn, envio_id=eid))[0]
+
+
+_SQL_ENVIOS = text("""
+    SELECT e.id, e.cod_men, e.sectores, e.quitados, e.guias, e.creado_en, e.anulado_en IS NOT NULL AS anulado,
+           (SELECT nombre_completo FROM personal p WHERE p.codigo = e.cod_men LIMIT 1) AS operador,
+           count(g.serial) AS aplicadas,
+           coalesce(array_agg(DISTINCT btrim(g.planilla)) FILTER (WHERE g.serial IS NOT NULL), '{}') AS planillas
+      FROM operacion.lleva_envios e
+      LEFT JOIN operacion.lleva_envio_guias eg ON eg.envio_id = e.id
+      LEFT JOIN operacion.guias g
+             ON btrim(g.serial) = eg.serial AND g.tabla_legacy = 'guia' || eg.periodo
+            AND btrim(g.retorno) = 'l' AND btrim(g.planilla) <> ''
+            AND ltrim(btrim(g.cod_men), '0') = ltrim(btrim(e.cod_men), '0')
+            AND g.f_lleva >= (e.creado_en AT TIME ZONE 'America/Bogota')::date
+     WHERE (CAST(:id AS integer) IS NULL OR e.id = :id)
+     GROUP BY e.id
+     ORDER BY e.id DESC
+     LIMIT :lim
+""")
+
+
+async def listar_envios(conn: AsyncConnection, envio_id: int | None = None, limite: int = 20) -> list[EnvioLleva]:
+    out = []
+    for f in await conn.execute(_SQL_ENVIOS, {"id": envio_id, "lim": limite}):
+        estado = "anulado" if f.anulado else ("aplicado" if f.aplicadas else "pendiente")
+        out.append(EnvioLleva(
+            id=f.id, cod_men=f.cod_men, operador=f.operador, sectores=list(f.sectores),
+            quitados=list(f.quitados), guias=f.guias, creado_en=f.creado_en.isoformat(),
+            anulado=f.anulado, estado=estado, aplicadas=f.aplicadas, planillas=sorted(f.planillas),
+        ))
+    return out
+
+
+async def anular_envio(conn: AsyncConnection, envio_id: int) -> bool:
+    r = await conn.execute(text(
+        "UPDATE operacion.lleva_envios SET anulado_en = now() WHERE id = :i AND anulado_en IS NULL"
+    ), {"i": envio_id})
+    return r.rowcount > 0
+
+
+async def archivo_envio(conn: AsyncConnection, envio_id: int) -> bytes | None:
+    """Ancho fijo (SDF de FoxPro): cod_men(4) periodo(4) serial(30), una guía por línea, CRLF.
+    El CR queda después del último campo, así que FoxPro en el SCO lo ignora."""
+    e = (await conn.execute(text(
+        "SELECT cod_men, anulado_en FROM operacion.lleva_envios WHERE id = :i"), {"i": envio_id})).first()
+    if e is None or e.anulado_en is not None:
+        return None
+    filas = await conn.execute(text(
+        "SELECT periodo, serial FROM operacion.lleva_envio_guias WHERE envio_id = :i ORDER BY periodo, serial"
+    ), {"i": envio_id})
+    cod = e.cod_men[:ANCHO_COD_MEN].ljust(ANCHO_COD_MEN)
+    lineas = [cod + f.periodo.ljust(ANCHO_PERIODO) + f.serial.ljust(ANCHO_SERIAL) for f in filas]
+    return ("\r\n".join(lineas) + "\r\n").encode("ascii", errors="replace")
