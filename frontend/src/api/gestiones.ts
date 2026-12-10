@@ -126,7 +126,7 @@ export interface VistaPreviaLleva {
   total_guias: number;
 }
 
-/** Planilla-lleva creada en el ERP: el replicador la sube al SCO y plan_erp_auto.prg la aplica. */
+/** Planilla-lleva creada en el ERP: el replicador la sube al SCO y plan_erp.prg la aplica. */
 export interface EnvioLleva {
   id: number;
   cod_men: string;

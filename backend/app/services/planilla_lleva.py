@@ -172,7 +172,7 @@ async def vista_previa(
 #
 # El ERP no escribe en el SCO. crear_envio guarda el envío y deja el archivo en puente.lleva_salida;
 # el replicador (en la LAN del SCO) lo sube a /datos/guias/erp_lleva/ por el recurso [erp_lleva].
-# Allá plan_erp_auto.prg vuelve a verificar cada guía (retorno j, ret_esc i, con el registro
+# Allá plan_erp.prg vuelve a verificar cada guía (retorno j, ret_esc i, con el registro
 # bloqueado), numera con compania.cs_plani y escribe guía, lote_apl y planilla.his igual que
 # plan_fis.prg. Su resultado (lleva_<id>.res) y su latido (vivo.txt) vuelven por el replicador a
 # puente.lleva_resultado y puente.latido. Ver actualizacion_programa/docs/puente_planilla_lleva.md.

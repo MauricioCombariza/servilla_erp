@@ -194,7 +194,7 @@ async def post_envio_lleva(
     user=_auth,
 ):
     """Crea la planilla-lleva por el puente automático: guarda el envío; el replicador lo sube al SCO
-    y plan_erp_auto.prg lo aplica como la opción 4 (el SCO pone el número). El ERP no escribe en el SCO."""
+    y plan_erp.prg lo aplica como la opción 4 (el SCO pone el número). El ERP no escribe en el SCO."""
     try:
         envio = await crear_envio(await db.connection(), body.cod_men, body.sectores, body.ordenes,
                                   body.quitar, user.get("id"))
@@ -213,7 +213,7 @@ async def get_envios_lleva(db: AsyncSession = Depends(get_db), _=_auth):
 
 @router.get("/planillas/lleva/aplicador", response_model=EstadoAplicador)
 async def get_aplicador_lleva(db: AsyncSession = Depends(get_db), _=_auth):
-    """Si plan_erp_auto.prg está corriendo en el SCO (su latido llega por el replicador)."""
+    """Si plan_erp.prg está corriendo en el SCO (su latido llega por el replicador)."""
     return await estado_aplicador(await db.connection())
 
 

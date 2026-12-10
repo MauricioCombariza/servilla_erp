@@ -5,7 +5,7 @@ Mientras el SCO siga siendo el maestro de la cajonera, el ERP no escribe en él:
    puente.lleva_salida.
 2. El replicador (rol `replicador`, en la LAN del SCO) lo sube a /datos/guias/erp_lleva/ por el
    recurso Samba [erp_lleva] y marca entregado_en.
-3. En el SCO, plan_erp_auto.prg lo aplica como plan_fis.prg (numera con compania.cs_plani) y deja
+3. En el SCO, plan_erp.prg lo aplica como plan_fis.prg (numera con compania.cs_plani) y deja
    lleva_<id>.res; el replicador lo copia a puente.lleva_resultado. vivo.txt → puente.latido.
 
 El replicador solo tiene permisos en `puente` (y `legacy`), nunca en `operacion`.

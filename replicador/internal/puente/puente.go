@@ -5,7 +5,7 @@
 //  1. Sube cada envío nuevo de <esquema>.lleva_salida como lleva_<id>.txt al recurso [erp_lleva]
 //     (/datos/guias/erp_lleva/). Primero lo marca como entregado (así el ERP ya no lo puede
 //     anular); si la subida falla, lo desmarca. Nunca sube un envío que ya tenga .apl o .res allá:
-//     plan_erp_auto.prg lo aplicaría dos veces.
+//     plan_erp.prg lo aplicaría dos veces.
 //  2. Copia cada lleva_<id>.res nuevo (resultado del aplicador) a <esquema>.lleva_resultado.
 //  3. Copia vivo.txt (latido del aplicador) a <esquema>.latido; visto_en solo cambia si el
 //     contenido cambió, así el reloj del SCO no importa.
@@ -250,7 +250,7 @@ func (s Samba) Escribir(ctx context.Context, nombre string, datos []byte) error 
 	if err := os.WriteFile(local, datos, 0o600); err != nil {
 		return err
 	}
-	// Se sube con otra extensión y se renombra: plan_erp_auto.prg solo toma *.txt completos.
+	// Se sube con otra extensión y se renombra: plan_erp.prg solo toma *.txt completos.
 	tmp := strings.TrimSuffix(nombre, filepath.Ext(nombre)) + ".tx_"
 	if _, err := s.S.Comando(ctx, s.Recurso, "put "+local+" "+fuente.Citar(tmp)); err != nil {
 		return err

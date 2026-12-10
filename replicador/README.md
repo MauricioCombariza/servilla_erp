@@ -28,7 +28,7 @@ Además de leer, el replicador lleva al SCO las planillas-lleva creadas en el ER
 - trae cada `lleva_<id>.res` a `puente.lleva_resultado`;
 - trae `vivo.txt` (latido del aplicador) a `puente.latido`.
 
-En el SCO, `plan_erp_auto.prg` (en `actualizacion_programa/legacy_puente`) aplica los envíos igual que la opción 4 del menú `plan`. El rol `replicador` solo tiene permisos en `puente`, nunca en `operacion`. Ver `actualizacion_programa/docs/puente_planilla_lleva.md`.
+En el SCO, `plan_erp.prg` (en `actualizacion_programa/legacy_puente`) aplica los envíos igual que la opción 4 del menú `plan`. El rol `replicador` solo tiene permisos en `puente`, nunca en `operacion`. Ver `actualizacion_programa/docs/puente_planilla_lleva.md`.
 
 ## Instalación (equipo de la LAN)
 
