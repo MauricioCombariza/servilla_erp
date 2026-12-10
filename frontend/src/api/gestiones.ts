@@ -81,6 +81,33 @@ export interface PrecioCiudadesResult {
   sin_ciudad: number;
 }
 
+export interface EstadisticaOrden {
+  orden: string;
+  no_entidad: string | null;
+  f_emi: string | null;
+  guias: number;
+  devoluciones: number;
+  entregas: number;
+  pendientes: number;
+  dias_entrega_prom: number | null;
+  gps: number | null;
+  dias_gps_prom: number | null;
+}
+
+/** Opción 9 del menú `plan` del SCO (PLA_EST): estadísticas de una planilla-lleva. */
+export interface EstadisticasPlanilla {
+  planilla: string;
+  cod_men: string | null;
+  mensajeros: string[];
+  ordenes: EstadisticaOrden[];
+  total: EstadisticaOrden;
+  pct_devolucion: number;
+  pct_entrega: number;
+  pct_pendiente: number;
+  excluidas_cajonera: number;
+  festivos_fuente: string;
+}
+
 export const gestionesApi = {
   list: (params?: {
     planilla?: string;
@@ -105,6 +132,12 @@ export const gestionesApi = {
     planilla?: string;
     mensajero_id?: number;
   }) => api.get<PlanillaResumen[]>("/gestiones/planillas/resumen", { params }),
+
+  estadisticasPlanilla: (planilla: string, cod_men?: string) =>
+    api.get<EstadisticasPlanilla>(
+      `/gestiones/planillas/${encodeURIComponent(planilla)}/estadisticas`,
+      { params: cod_men ? { cod_men } : undefined }
+    ),
 
   descargarExcelPlanillas: (params?: {
     fecha_desde?: string;
