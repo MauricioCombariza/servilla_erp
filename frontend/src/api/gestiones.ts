@@ -113,6 +113,15 @@ export interface SectorLleva {
   ordenes: string[];
 }
 
+export interface DetalleSector {
+  sector: string;
+  alias: string;
+  localidad: string;
+  homologos: { cod_sec: string; definicion: string }[];
+  guias_cajonera: number;
+  guias_j_escaneadas: number;
+}
+
 /** Opción 4 del menú `plan` del SCO, solo consulta: qué se llevaría el operador. */
 export interface VistaPreviaLleva {
   cod_men: string;
@@ -124,6 +133,7 @@ export interface VistaPreviaLleva {
   homologos: Record<string, string[]>;
   sectores: SectorLleva[];
   total_guias: number;
+  detalle_sectores: DetalleSector[];
 }
 
 /** Planilla-lleva creada en el ERP: el replicador la sube al SCO y plan_erp.prg la aplica. */

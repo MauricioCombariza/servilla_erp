@@ -44,6 +44,22 @@ class SectorLleva(BaseModel):
     ordenes: list[str]
 
 
+class HomologoSector(BaseModel):
+    cod_sec: str
+    definicion: str
+
+
+class DetalleSector(BaseModel):
+    """Lo que el SCO muestra de un sector digitado: sus homólogos de sec_uni con su nombre, y por qué
+    puede no haber guías (las que están en cajonera ya escaneadas no se llevan, como en plan_fis)."""
+    sector: str
+    alias: str
+    localidad: str
+    homologos: list[HomologoSector]
+    guias_cajonera: int        # retorno j y ret_esc i: las que se llevan
+    guias_j_escaneadas: int    # retorno j con otro ret_esc (E, D…): el SCO tampoco las lleva
+
+
 class VistaPreviaLleva(BaseModel):
     cod_men: str
     operador: str | None
@@ -54,6 +70,7 @@ class VistaPreviaLleva(BaseModel):
     homologos: dict[str, list[str]]
     sectores: list[SectorLleva]
     total_guias: int
+    detalle_sectores: list[DetalleSector] = []
 
 
 class SinTabla(Exception):
@@ -61,7 +78,9 @@ class SinTabla(Exception):
 
 
 _SQL_HOMOLOGOS = text("""
-    SELECT left(btrim(sec_hom), 3) AS sector, btrim(cod_sec) AS cod_sec
+    SELECT left(btrim(sec_hom), 3) AS sector, btrim(cod_sec) AS cod_sec,
+           btrim(coalesce(alias, '')) AS alias, btrim(coalesce(localidad, '')) AS localidad,
+           btrim(coalesce(definicion, '')) AS definicion
       FROM legacy.sec_uni
      WHERE NOT _borrado AND left(btrim(sec_hom), 3) = ANY(:s) AND btrim(cod_sec) <> ''
 """)
@@ -73,6 +92,14 @@ _SQL_GUIAS = text("""
        AND btrim(cod_sec) LIKE ANY(:patrones)
        AND (cardinality(CAST(:ordenes AS text[])) = 0 OR btrim(orden) = ANY(:ordenes))
      GROUP BY 1, 2
+""")
+
+_SQL_J_ESCANEADAS = text("""
+    SELECT btrim(cod_sec) AS cod_sec, count(*) AS n
+      FROM operacion.guias
+     WHERE btrim(retorno) = 'j' AND btrim(ret_esc) <> 'i'
+       AND btrim(cod_sec) LIKE ANY(:patrones)
+     GROUP BY 1
 """)
 
 _SQL_SEC_GRU = text("""
@@ -127,11 +154,16 @@ async def vista_previa(
     ords = sorted({o.strip() for o in (ordenes or []) if o and o.strip()})
 
     homologos: dict[str, list[str]] = {s: [] for s in validos}
+    info: dict[str, dict] = {s: {"alias": "", "localidad": "", "defs": {}} for s in validos}
     if validos:
         filas = await _leer(conn, _SQL_HOMOLOGOS, {"s": validos}, "sec_uni")
         for f in filas:
             if f.cod_sec not in homologos[f.sector]:
                 homologos[f.sector].append(f.cod_sec)
+            i = info[f.sector]
+            i["alias"] = i["alias"] or f.alias
+            i["localidad"] = i["localidad"] or f.localidad
+            i["defs"].setdefault(f.cod_sec, f.definicion)
     for lista in homologos.values():
         lista.sort()
     sin_homologos = [s for s, h in homologos.items() if not h]
@@ -160,11 +192,26 @@ async def vista_previa(
                     ordenes=sorted(d["ordenes"]))
         for c, d in sorted(por_sec.items())
     ]
+    j_esc: dict[str, int] = defaultdict(int)
+    if origen:
+        for f in await conn.execute(_SQL_J_ESCANEADAS, {"patrones": patrones}):
+            j_esc[sector_de(f.cod_sec)] += f.n
+    en_caj: dict[str, int] = defaultdict(int)
+    for fs in filas_sec:
+        en_caj[fs.sector_digitado] += fs.guias
+    detalle = [
+        DetalleSector(
+            sector=s, alias=info[s]["alias"], localidad=info[s]["localidad"],
+            homologos=[HomologoSector(cod_sec=h, definicion=info[s]["defs"].get(h, "")) for h in homologos[s]],
+            guias_cajonera=en_caj.get(s, 0), guias_j_escaneadas=j_esc.get(s, 0),
+        )
+        for s in validos
+    ]
     operador = (await conn.execute(_SQL_OPERADOR, {"c": cod})).scalar() if cod else None
     return VistaPreviaLleva(
         cod_men=cod, operador=operador, sectores_ant=ant, sectores_digitados=validos, descartados=descartados,
         sin_homologos=sin_homologos, homologos=homologos, sectores=filas_sec,
-        total_guias=sum(s.guias for s in filas_sec),
+        total_guias=sum(s.guias for s in filas_sec), detalle_sectores=detalle,
     )
 
 
