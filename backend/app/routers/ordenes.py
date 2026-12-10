@@ -12,6 +12,7 @@ from app.database import get_db
 from app.models.ordenes import Orden
 from app.schemas.ordenes import CargaMasivaResult, OrdenCreate, OrdenRead, OrdenUpdate
 from app.services.imile_tracking import completar_tracking_pendiente
+from app.services.gestion_guias import actualizar_desde_guias
 from app.services.ordenes_service import procesar_csv
 
 logger = logging.getLogger(__name__)
@@ -137,6 +138,27 @@ async def carga_masiva(
     finally:
         tmp.close()
         os.unlink(tmp.name)
+
+
+
+@router.post("/actualizar-desde-guias", response_model=CargaMasivaResult)
+async def actualizar_gestion_desde_guias(
+    dias: int = Query(60, ge=1, le=180),
+    db: AsyncSession = Depends(get_db),
+    _=_auth,
+):
+    """La carga del dashboard sin archivo: arma las filas desde operacion.guias con los
+    mismos ajustes de updateDashboard.py y las procesa igual que /carga-masiva.
+
+    Solo con GESTION_FUENTE=guias: mientras la fuente sea el CSV, nada escribe en
+    seriales_gestion desde operacion.guias (la bandera cubre todo el cambio, lección del #114).
+    """
+    if settings.gestion_fuente != "guias":
+        raise HTTPException(
+            status_code=409,
+            detail="La gestión todavía se carga con dashboard.csv (GESTION_FUENTE=csv).",
+        )
+    return await actualizar_desde_guias(db, dias)
 
 
 async def _completar_tracking() -> None:

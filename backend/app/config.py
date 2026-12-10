@@ -115,6 +115,11 @@ class Settings(BaseSettings):
     # diferencias donde guias está más al día (retorno, planilla, cod_men, f_lleva vacía) o más
     # completo (histo corta dirdes1 en 43 caracteres). Para volver: IMAGENES_FUENTE=bases_web.
     imagenes_fuente: str = "guias"
+    # Gestión de seriales (Flujo 3 de la carga masiva): "csv" = se sube dashboard.csv a mano
+    # (updateDashboard.py, que lee bases_web.histo); "guias" = el ERP la arma desde
+    # operacion.guias a diario a las 03:35 (gestion_guias.py, mismos ajustes que el script).
+    # Arranca en "csv": se cambia solo cuando scripts/comparar_gestion.py cuadre.
+    gestion_fuente: str = "csv"
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
