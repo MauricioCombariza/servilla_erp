@@ -118,8 +118,12 @@ class Settings(BaseSettings):
     # Gestión de seriales (Flujo 3 de la carga masiva): "csv" = se sube dashboard.csv a mano
     # (updateDashboard.py, que lee bases_web.histo); "guias" = el ERP la arma desde
     # operacion.guias a diario a las 03:35 (gestion_guias.py, mismos ajustes que el script).
-    # Arranca en "csv": se cambia solo cuando scripts/comparar_gestion.py cuadre.
-    gestion_fuente: str = "csv"
+    # En "guias" desde el 2026-12-10: comparar_gestion --dias 60 dio 131.424 de 131.424 seriales
+    # idénticos en todos los campos (histo 201 s, guias 4 s). Los 34 que solo trae histo son basura
+    # de histo: órdenes viejas (96514-105832) con f_emi mal digitada (2708, 4201, 7082…) que el
+    # filtro de texto deja pasar y el ffill del script mete en la ventana, y filas sin serial.
+    # Para volver al CSV: GESTION_FUENTE=csv en infra/.env.
+    gestion_fuente: str = "guias"
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
