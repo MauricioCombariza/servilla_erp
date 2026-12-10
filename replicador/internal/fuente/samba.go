@@ -196,13 +196,18 @@ func (s Samba) Abrir(ctx context.Context, recurso, ruta string) (io.ReadCloser, 
 		}
 		return &lectorSamba{f: a.f, dir: dir, fin: fin, cmd: cmd, errb: errb}, nil
 	case err := <-fin:
-		// smbclient terminó sin abrir la FIFO (clave mala, archivo que no existe...):
-		// se abre el lado de escritura para destrabar el Open y se devuelve el error.
-		if w, e := os.OpenFile(fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0); e == nil {
-			w.Close()
-		}
+		// smbclient terminó sin abrir la FIFO (clave mala, archivo que no existe...): se abre
+		// un escritor para destrabar el Open del lector y se devuelve el error.
+		// O_RDWR y no O_WRONLY|O_NONBLOCK: este último falla (ENXIO) si el lector todavía no
+		// llegó a su Open, y entonces el lector se quedaba esperando para siempre (la prueba
+		// TestSambaErrores se colgó 10 min en la CI del 2026-12-10). En Linux O_RDWR sobre
+		// una FIFO no bloquea, y se mantiene abierto hasta que el lector vuelva.
+		w, e := os.OpenFile(fifo, os.O_RDWR, 0)
 		if a := <-ch; a.f != nil {
 			a.f.Close()
+		}
+		if e == nil {
+			w.Close()
 		}
 		os.RemoveAll(dir)
 		if err == nil {
