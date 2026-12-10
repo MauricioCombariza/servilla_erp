@@ -166,3 +166,181 @@ async def vista_previa(
         sin_homologos=sin_homologos, homologos=homologos, sectores=filas_sec,
         total_guias=sum(s.guias for s in filas_sec),
     )
+
+
+# ── Puente automático al SCO (Ola 2, mientras el SCO sea el maestro de la cajonera) ──────────────
+#
+# El ERP no escribe en el SCO. crear_envio guarda el envío y deja el archivo en puente.lleva_salida;
+# el replicador (en la LAN del SCO) lo sube a /datos/guias/erp_lleva/ por el recurso [erp_lleva].
+# Allá plan_erp.prg vuelve a verificar cada guía (retorno j, ret_esc i, con el registro
+# bloqueado), numera con compania.cs_plani y escribe guía, lote_apl y planilla.his igual que
+# plan_fis.prg. Su resultado (lleva_<id>.res) y su latido (vivo.txt) vuelven por el replicador a
+# puente.lleva_resultado y puente.latido. Ver actualizacion_programa/docs/puente_planilla_lleva.md.
+
+ANCHO_COD_MEN = 4
+ANCHO_PERIODO = 4
+ANCHO_SERIAL = 30
+LATIDO_MAX_SEGUNDOS = 120   # el aplicador late cada ~20 s y el replicador lo lee cada ~30 s
+
+
+class EnvioLleva(BaseModel):
+    id: int
+    cod_men: str
+    operador: str | None = None
+    sectores: list[str]
+    quitados: list[str]
+    guias: int
+    creado_en: str
+    # en_cola: el replicador aún no lo sube · en_sco: está en el SCO, falta que el aplicador lo
+    # tome · aplicado · rechazado (no se escribió nada) · error (puede haber quedado a medias) · anulado
+    estado: str
+    planilla: str | None = None
+    aplicadas: int | None = None
+    omitidas: int | None = None
+    mensaje: str | None = None
+    entregado_en: str | None = None
+    resuelto_en: str | None = None
+
+
+class EstadoAplicador(BaseModel):
+    activo: bool
+    visto_en: str | None      # última vez que cambió el latido
+    valor: str | None         # fecha y hora que escribió el SCO
+
+
+class EnvioVacio(Exception):
+    """No quedó ninguna guía para enviar."""
+
+
+class EnvioYaEnSco(Exception):
+    """El envío ya se subió al SCO: no se puede anular desde el ERP."""
+
+
+_SQL_GUIAS_ENVIO = text("""
+    SELECT DISTINCT ON (btrim(g.serial)) btrim(g.serial) AS serial,
+           substr(g.tabla_legacy, 5) AS periodo, btrim(g.cod_sec) AS cod_sec, btrim(g.orden) AS orden
+      FROM operacion.guias g
+     WHERE btrim(g.retorno) = 'j' AND btrim(g.ret_esc) = 'i'
+       AND g.tabla_legacy LIKE 'guia%' AND btrim(g.serial) <> ''
+       AND btrim(g.cod_sec) = ANY(:secs)
+       AND (cardinality(CAST(:ordenes AS text[])) = 0 OR btrim(g.orden) = ANY(:ordenes))
+       -- ni las que ya van en otro envío que todavía no tiene resultado
+       AND NOT EXISTS (
+           SELECT 1 FROM operacion.lleva_envio_guias eg
+             JOIN operacion.lleva_envios e ON e.id = eg.envio_id AND e.anulado_en IS NULL
+            WHERE eg.serial = btrim(g.serial)
+              AND NOT EXISTS (SELECT 1 FROM puente.lleva_resultado r WHERE r.id = e.id))
+     ORDER BY btrim(g.serial), g.tabla_legacy DESC
+""")
+
+
+def contenido_archivo(cod_men: str, filas: list[tuple[str, str]]) -> str:
+    """Ancho fijo (SDF de FoxPro): cod_men(4) periodo(4) serial(30), una guía por línea, CRLF.
+    filas = [(periodo, serial)]. El CR queda después del último campo: FoxPro lo ignora."""
+    cod = cod_men[:ANCHO_COD_MEN].ljust(ANCHO_COD_MEN)
+    lineas = [cod + p.ljust(ANCHO_PERIODO) + s.ljust(ANCHO_SERIAL) for p, s in sorted(filas)]
+    return "\r\n".join(lineas) + "\r\n"
+
+
+async def crear_envio(
+    conn: AsyncConnection, cod_men: str, sectores: list[str], ordenes: list[str] | None,
+    quitar: list[str] | None, usuario_id: int | None,
+) -> EnvioLleva:
+    vp = await vista_previa(conn, cod_men, sectores, ordenes)
+    quitados = sorted({(q or "").strip() for q in (quitar or []) if (q or "").strip()})
+    secs = [s.cod_sec for s in vp.sectores if s.cod_sec not in quitados]
+    ords = sorted({o.strip() for o in (ordenes or []) if o and o.strip()})
+    filas = (await conn.execute(_SQL_GUIAS_ENVIO, {"secs": secs, "ordenes": ords})).all() if secs else []
+    filas = [f for f in filas if len(f.serial) <= ANCHO_SERIAL and len(f.periodo) == ANCHO_PERIODO
+             and f.serial.isascii()]
+    if not filas:
+        raise EnvioVacio
+    eid = (await conn.execute(text("""
+        INSERT INTO operacion.lleva_envios (cod_men, sectores, quitados, ordenes, guias, creado_por)
+        VALUES (:c, :s, :q, :o, :n, :u) RETURNING id
+    """), {"c": vp.cod_men, "s": [s for s in sectores if (s or "").strip()], "q": quitados,
+           "o": ords, "n": len(filas), "u": usuario_id})).scalar_one()
+    await conn.execute(text("""
+        INSERT INTO operacion.lleva_envio_guias (envio_id, serial, periodo, cod_sec, orden)
+        SELECT :e, * FROM unnest(CAST(:se AS text[]), CAST(:pe AS text[]), CAST(:cs AS text[]),
+                                 CAST(:od AS text[]))
+    """), {"e": eid, "se": [f.serial for f in filas], "pe": [f.periodo for f in filas],
+           "cs": [f.cod_sec for f in filas], "od": [f.orden for f in filas]})
+    await conn.execute(text("INSERT INTO puente.lleva_salida (id, archivo) VALUES (:i, :a)"),
+                       {"i": eid, "a": contenido_archivo(vp.cod_men, [(f.periodo, f.serial) for f in filas])})
+    return (await listar_envios(conn, envio_id=eid))[0]
+
+
+_SQL_ENVIOS = text("""
+    SELECT e.id, e.cod_men, e.sectores, e.quitados, e.guias, e.creado_en, e.anulado_en,
+           (SELECT nombre_completo FROM personal p WHERE p.codigo = e.cod_men LIMIT 1) AS operador,
+           s.entregado_en, r.linea, r.leido_en
+      FROM operacion.lleva_envios e
+      LEFT JOIN puente.lleva_salida s ON s.id = e.id
+      LEFT JOIN puente.lleva_resultado r ON r.id = e.id
+     WHERE (CAST(:id AS integer) IS NULL OR e.id = :id)
+     ORDER BY e.id DESC
+     LIMIT :lim
+""")
+
+
+def leer_resultado(linea: str) -> tuple[str, str | None, int | None, int | None, str]:
+    """'OK|412345|230|3|Planilla aplicada' → ('aplicado', '412345', 230, 3, 'Planilla aplicada')."""
+    partes = (linea or "").strip().split("|", 4) + [""] * 5
+    est, plan, apl, omi, msg = (p.strip() for p in partes[:5])
+    estado = {"OK": "aplicado", "RECHAZADO": "rechazado"}.get(est.upper(), "error")
+
+    def num(x: str) -> int | None:
+        return int(x) if x.isdigit() else None
+
+    planilla = plan if plan.isdigit() and int(plan) > 0 else None
+    return estado, planilla, num(apl), num(omi), msg or est
+
+
+async def listar_envios(conn: AsyncConnection, envio_id: int | None = None, limite: int = 20) -> list[EnvioLleva]:
+    out = []
+    for f in await conn.execute(_SQL_ENVIOS, {"id": envio_id, "lim": limite}):
+        planilla = aplicadas = omitidas = mensaje = None
+        if f.anulado_en is not None:
+            estado = "anulado"
+        elif f.linea is not None:
+            estado, planilla, aplicadas, omitidas, mensaje = leer_resultado(f.linea)
+        elif f.entregado_en is not None:
+            estado = "en_sco"
+        else:
+            estado = "en_cola"
+        out.append(EnvioLleva(
+            id=f.id, cod_men=f.cod_men, operador=f.operador, sectores=list(f.sectores),
+            quitados=list(f.quitados), guias=f.guias, creado_en=f.creado_en.isoformat(), estado=estado,
+            planilla=planilla, aplicadas=aplicadas, omitidas=omitidas, mensaje=mensaje,
+            entregado_en=f.entregado_en.isoformat() if f.entregado_en else None,
+            resuelto_en=f.leido_en.isoformat() if f.leido_en else None,
+        ))
+    return out
+
+
+async def anular_envio(conn: AsyncConnection, envio_id: int) -> bool:
+    """Solo si el replicador todavía no lo subió al SCO (si ya está allá, el aplicador lo toma)."""
+    e = (await conn.execute(text("""
+        SELECT e.anulado_en, s.entregado_en FROM operacion.lleva_envios e
+          LEFT JOIN puente.lleva_salida s ON s.id = e.id WHERE e.id = :i FOR UPDATE OF e
+    """), {"i": envio_id})).first()
+    if e is None or e.anulado_en is not None:
+        return False
+    borrado = (await conn.execute(text(
+        "DELETE FROM puente.lleva_salida WHERE id = :i AND entregado_en IS NULL"), {"i": envio_id})).rowcount
+    if not borrado:
+        raise EnvioYaEnSco
+    await conn.execute(text("UPDATE operacion.lleva_envios SET anulado_en = now() WHERE id = :i"),
+                       {"i": envio_id})
+    return True
+
+
+async def estado_aplicador(conn: AsyncConnection) -> EstadoAplicador:
+    f = (await conn.execute(text("""
+        SELECT valor, visto_en, now() - visto_en < make_interval(secs => :max) AS activo
+          FROM puente.latido WHERE clave = 'aplicador_lleva'
+    """), {"max": LATIDO_MAX_SEGUNDOS})).first()
+    if f is None:
+        return EstadoAplicador(activo=False, visto_en=None, valor=None)
+    return EstadoAplicador(activo=bool(f.activo), visto_en=f.visto_en.isoformat(), valor=f.valor)

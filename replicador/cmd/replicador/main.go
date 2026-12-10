@@ -20,6 +20,8 @@ import (
 
 	"servilla/replicador/internal/config"
 	"servilla/replicador/internal/destino"
+	"servilla/replicador/internal/fuente"
+	"servilla/replicador/internal/puente"
 	"servilla/replicador/internal/replica"
 )
 
@@ -53,6 +55,32 @@ func main() {
 	}
 	archivos := cfg.LosArchivos()
 	log.Info("replicador iniciado", "archivos", len(archivos), "intervalo_min", cfg.IntervaloMinutos)
+
+	if cfg.Puente != nil {
+		p := puente.Puente{Pool: pool, Esquema: cfg.Puente.Esquema, Log: log}
+		if s, ok := cfg.LaFuente().(fuente.Samba); ok {
+			p.Carpeta = puente.Samba{S: s, Recurso: cfg.Puente.Recurso}
+		} else {
+			p.Carpeta = puente.Local{Dir: cfg.Fuente.Recursos[cfg.Puente.Recurso]}
+		}
+		cadaP := time.Duration(cfg.Puente.Segundos) * time.Second
+		log.Info("puente de planilla-lleva activo", "recurso", cfg.Puente.Recurso, "segundos", cfg.Puente.Segundos)
+		go func() {
+			for {
+				if _, err := p.Ciclo(ctx); err != nil && ctx.Err() == nil {
+					log.Error("puente", "error", err)
+				}
+				if *unaVez {
+					return
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(cadaP):
+				}
+			}
+		}()
+	}
 
 	for {
 		ciclo(ctx, log, rep, archivos)

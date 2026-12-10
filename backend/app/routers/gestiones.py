@@ -30,7 +30,19 @@ from app.schemas.gestiones import (
 )
 from app.services.excel_utils import XLSX_MEDIA_TYPE
 from app.services.planilla_estadisticas import EstadisticasPlanilla, estadisticas
-from app.services.planilla_lleva import SinTabla, VistaPreviaLleva, vista_previa
+from app.services.planilla_lleva import (
+    EnvioLleva,
+    EnvioVacio,
+    EnvioYaEnSco,
+    EstadoAplicador,
+    SinTabla,
+    VistaPreviaLleva,
+    anular_envio,
+    crear_envio,
+    estado_aplicador,
+    listar_envios,
+    vista_previa,
+)
 from app.services.planillas_service import (
     bloquear_planilla,
     bloquear_por_rango,
@@ -169,6 +181,51 @@ async def post_vista_previa_lleva(
         return await vista_previa(await db.connection(), body.cod_men, body.sectores, body.ordenes)
     except SinTabla as e:
         raise HTTPException(status_code=503, detail=f"La tabla {e} del SCO no está replicada")
+
+
+class EnvioLlevaRequest(VistaPreviaLlevaRequest):
+    quitar: list[str] = Field(default_factory=list, max_length=500)
+
+
+@router.post("/planillas/lleva/envios", response_model=EnvioLleva, status_code=201)
+async def post_envio_lleva(
+    body: EnvioLlevaRequest,
+    db: AsyncSession = Depends(get_db),
+    user=_auth,
+):
+    """Crea la planilla-lleva por el puente automático: guarda el envío; el replicador lo sube al SCO
+    y plan_erp.prg lo aplica como la opción 4 (el SCO pone el número). El ERP no escribe en el SCO."""
+    try:
+        envio = await crear_envio(await db.connection(), body.cod_men, body.sectores, body.ordenes,
+                                  body.quitar, user.get("id"))
+    except SinTabla as e:
+        raise HTTPException(status_code=503, detail=f"La tabla {e} del SCO no está replicada")
+    except EnvioVacio:
+        raise HTTPException(status_code=422, detail="No hay guías en cajonera para enviar")
+    await db.commit()
+    return envio
+
+
+@router.get("/planillas/lleva/envios", response_model=list[EnvioLleva])
+async def get_envios_lleva(db: AsyncSession = Depends(get_db), _=_auth):
+    return await listar_envios(await db.connection())
+
+
+@router.get("/planillas/lleva/aplicador", response_model=EstadoAplicador)
+async def get_aplicador_lleva(db: AsyncSession = Depends(get_db), _=_auth):
+    """Si plan_erp.prg está corriendo en el SCO (su latido llega por el replicador)."""
+    return await estado_aplicador(await db.connection())
+
+
+@router.post("/planillas/lleva/envios/{envio_id}/anular", status_code=204)
+async def post_anular_envio_lleva(envio_id: int, db: AsyncSession = Depends(get_db), _=_auth):
+    try:
+        anulado = await anular_envio(await db.connection(), envio_id)
+    except EnvioYaEnSco:
+        raise HTTPException(status_code=409, detail="El envío ya está en el SCO: lo aplica el SCO")
+    if not anulado:
+        raise HTTPException(status_code=404, detail="Envío no encontrado o ya anulado")
+    await db.commit()
 
 
 @router.get("/planillas/{planilla}/estadisticas", response_model=EstadisticasPlanilla)

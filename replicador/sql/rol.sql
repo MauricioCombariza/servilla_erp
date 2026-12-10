@@ -17,3 +17,10 @@ ALTER DEFAULT PRIVILEGES FOR ROLE replicador IN SCHEMA legacy GRANT SELECT ON TA
 
 -- Nada fuera de legacy
 REVOKE ALL ON SCHEMA public FROM replicador;
+
+-- Puente de la planilla-lleva (migración 072): sube los envíos del ERP al SCO y trae el resultado
+-- y el latido del aplicador. Nada en operacion.
+GRANT USAGE ON SCHEMA puente TO replicador;
+GRANT SELECT, UPDATE (entregado_en) ON puente.lleva_salida TO replicador;
+GRANT SELECT, INSERT ON puente.lleva_resultado TO replicador;
+GRANT SELECT, INSERT, UPDATE ON puente.latido TO replicador;

@@ -21,6 +21,15 @@ SCO (Samba SMB1, 139) ──► replicador (equipo Linux en la LAN) ──WireGu
 - Textos en Windows 1252. Fechas fuera de 1900–2100 → `NULL` y el valor original en `_crudo`.
 - Si la conciliación no cuadra, no guarda la marca: la siguiente pasada vuelve a leer y completa.
 
+## Puente de la planilla-lleva (opcional, `"puente"` en la configuración)
+
+Además de leer, el replicador lleva al SCO las planillas-lleva creadas en el ERP. Cada ~30 s:
+- sube cada envío nuevo de `puente.lleva_salida` como `lleva_<id>.txt` al recurso `[erp_lleva]` del SCO (`/datos/guias/erp_lleva`, el único con escritura);
+- trae cada `lleva_<id>.res` a `puente.lleva_resultado`;
+- trae `vivo.txt` (latido del aplicador) a `puente.latido`.
+
+En el SCO, `plan_erp.prg` (en `actualizacion_programa/legacy_puente`) aplica los envíos igual que la opción 4 del menú `plan`. El rol `replicador` solo tiene permisos en `puente`, nunca en `operacion`. Ver `actualizacion_programa/docs/puente_planilla_lleva.md`.
+
 ## Instalación (equipo de la LAN)
 
 1. **SCO**: usuario `replica` y recursos de solo lectura (`docs/diseno_ola1_replicador.md` §3).

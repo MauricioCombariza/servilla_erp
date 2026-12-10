@@ -21,7 +21,16 @@ type Config struct {
 	Lote             int       `json:"lote"`
 	Fuente           Fuente    `json:"fuente"`
 	Archivos         []Archivo `json:"archivos"`
-	DBURL            string    `json:"-"`
+	// Puente de la planilla-lleva (opcional): sube los envíos del ERP al recurso del SCO con
+	// escritura ([erp_lleva]) y trae resultados y latido. Ver internal/puente.
+	Puente *Puente `json:"puente"`
+	DBURL  string  `json:"-"`
+}
+
+type Puente struct {
+	Recurso  string `json:"recurso"`  // recurso lógico de fuente.recursos (p. ej. "erp_lleva")
+	Segundos int    `json:"segundos"` // cada cuánto; 0 = 30
+	Esquema  string `json:"esquema"`  // "" = puente
 }
 
 type Fuente struct {
@@ -85,6 +94,14 @@ func Leer(ruta string) (Config, error) {
 			if _, err := time.Parse("2006-01-02", a.Desde.Fecha); err != nil {
 				return Config{}, fmt.Errorf("%s: fecha del filtro: %w", a.Tabla, err)
 			}
+		}
+	}
+	if c.Puente != nil {
+		if _, ok := c.Fuente.Recursos[c.Puente.Recurso]; !ok {
+			return Config{}, fmt.Errorf("puente: recurso %q no está en fuente.recursos", c.Puente.Recurso)
+		}
+		if c.Puente.Segundos <= 0 {
+			c.Puente.Segundos = 30
 		}
 	}
 	if len(c.Archivos) == 0 {

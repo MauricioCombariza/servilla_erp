@@ -23,17 +23,19 @@ async def _sql(q: str, **p):
         return r
 
 
-async def _guia(serial, cod_sec, retorno="j", ret_esc="i", orden="125001"):
+async def _guia(serial, cod_sec, retorno="j", ret_esc="i", orden="125001", tabla="guia9901"):
     await _sql("""
         INSERT INTO operacion.guias (serial, tabla_legacy, recno_legacy, hash_legacy, orden, cod_sec,
                                      retorno, ret_esc)
-        VALUES (:s, 'guia9901', :r, 0, :o, :c, :ret, :esc)
-    """, s=serial, r=next(_recno), o=orden, c=cod_sec, ret=retorno, esc=ret_esc)
+        VALUES (:s, :t, :r, 0, :o, :c, :ret, :esc)
+    """, s=serial, t=tabla, r=next(_recno), o=orden, c=cod_sec, ret=retorno, esc=ret_esc)
 
 
 @pytest.fixture
 async def cajonera():
     await _sql("TRUNCATE operacion.guias")
+    await _sql("TRUNCATE operacion.lleva_envios RESTART IDENTITY CASCADE")
+    await _sql("TRUNCATE puente.lleva_salida, puente.lleva_resultado, puente.latido")
     await _sql("DROP TABLE IF EXISTS legacy.sec_uni")
     await _sql("DROP TABLE IF EXISTS legacy.sec_gru")
     await _sql("""CREATE TABLE legacy.sec_gru (_recno integer PRIMARY KEY, _hash bigint NOT NULL DEFAULT 0,
@@ -106,3 +108,61 @@ async def test_ant_trae_los_sectores_del_operador(cajonera):
     assert r.sectores_digitados == ["012", "020"]
     assert r.descartados == ["_VIP"]
     assert r.total_guias == 4
+
+
+def test_leer_resultado_del_sco():
+    assert pl.leer_resultado("OK|412345|230|3|Planilla aplicada") == (
+        "aplicado", "412345", 230, 3, "Planilla aplicada")
+    assert pl.leer_resultado("RECHAZADO|0|0|5|Ninguna guia sigue en cajonera")[:2] == ("rechazado", None)
+    assert pl.leer_resultado("ERROR|412346|10|0|Linea 120: File is in use")[0] == "error"
+    assert pl.leer_resultado("basura")[0] == "error"
+
+
+@pytest.mark.skipif(settings.environment != "test", reason="borra tablas: solo en bases de prueba")
+async def test_puente_automatico_al_sco(cajonera, client):
+    await _guia("LL08", "012A", tabla="guia2512")          # mismo sector, otro periodo
+    login = await client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
+    h = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    base = "/api/gestiones/planillas/lleva"
+
+    r = await client.post(f"{base}/envios", headers=h,
+                          json={"cod_men": "0123", "sectores": ["12", "20"], "quitar": ["020"]})
+    assert r.status_code == 201, r.text
+    env = r.json()
+    assert (env["guias"], env["estado"], env["quitados"]) == (4, "en_cola", ["020"])
+
+    # El archivo que sube el replicador: ancho fijo, CRLF, ordenado por periodo y serial
+    archivo = (await _sql("SELECT archivo FROM puente.lleva_salida WHERE id = :i", i=env["id"])).scalar()
+    lineas = archivo.split("\r\n")
+    assert lineas[-1] == "" and len(lineas) == 5 and all(len(x) == 38 for x in lineas[:-1])
+    assert lineas[0] == "0123" + "2512" + "LL08".ljust(30)
+
+    # Las guías de un envío sin resultado no entran en otro
+    r = await client.post(f"{base}/envios", headers=h, json={"cod_men": "0456", "sectores": ["12"]})
+    assert r.status_code == 422
+
+    # El replicador lo sube: ya no se puede anular
+    await _sql("UPDATE puente.lleva_salida SET entregado_en = now() WHERE id = :i", i=env["id"])
+    assert (await client.get(f"{base}/envios", headers=h)).json()[0]["estado"] == "en_sco"
+    assert (await client.post(f"{base}/envios/{env['id']}/anular", headers=h)).status_code == 409
+
+    # El SCO lo aplica y el replicador trae el resultado
+    await _sql("INSERT INTO puente.lleva_resultado (id, linea) VALUES (:i, 'OK|412345|3|1|Planilla aplicada')",
+               i=env["id"])
+    e = (await client.get(f"{base}/envios", headers=h)).json()[0]
+    assert (e["estado"], e["planilla"], e["aplicadas"], e["omitidas"]) == ("aplicado", "412345", 3, 1)
+
+    # Un envío que no se ha subido sí se anula, y sus guías quedan libres
+    r = await client.post(f"{base}/envios", headers=h, json={"cod_men": "0456", "sectores": ["20"]})
+    assert r.status_code == 201
+    otro = r.json()["id"]
+    assert (await client.post(f"{base}/envios/{otro}/anular", headers=h)).status_code == 204
+    assert (await _sql("SELECT count(*) FROM puente.lleva_salida WHERE id = :i", i=otro)).scalar() == 0
+    assert (await client.post(f"{base}/envios", headers=h,
+                              json={"cod_men": "0456", "sectores": ["20"]})).status_code == 201
+
+    # Latido del aplicador
+    assert (await client.get(f"{base}/aplicador", headers=h)).json()["activo"] is False
+    await _sql("""INSERT INTO puente.latido (clave, valor, visto_en, leido_en)
+                  VALUES ('aplicador_lleva', '20261210 12:00:00', now(), now())""")
+    assert (await client.get(f"{base}/aplicador", headers=h)).json()["activo"] is True

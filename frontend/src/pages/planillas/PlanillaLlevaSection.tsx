@@ -1,12 +1,23 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { Truck } from "lucide-react";
-import { gestionesApi, type VistaPreviaLleva } from "@/api/gestiones";
+import { Send, Truck } from "lucide-react";
+import { gestionesApi, type EnvioLleva, type VistaPreviaLleva } from "@/api/gestiones";
 
 /** "12, 20 31" → ["12", "20", "31"] */
 function lista(texto: string): string[] {
   return texto.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
 }
+
+const ESTADO: Record<EnvioLleva["estado"], { texto: string; clase: string }> = {
+  en_cola: { texto: "en cola", clase: "bg-gray-100 text-gray-700" },
+  en_sco: { texto: "en el SCO", clase: "bg-blue-100 text-blue-800" },
+  aplicado: { texto: "aplicada", clase: "bg-green-100 text-green-800" },
+  rechazado: { texto: "rechazada", clase: "bg-amber-100 text-amber-800" },
+  error: { texto: "error", clase: "bg-red-100 text-red-700" },
+  anulado: { texto: "anulada", clase: "bg-gray-100 text-gray-400" },
+};
+
+const EN_CURSO: EnvioLleva["estado"][] = ["en_cola", "en_sco"];
 
 /**
  * Opción 4 del menú `plan` del SCO ("Planilla-LLevas Operadores", plan_fis.prg), solo consulta:
@@ -31,6 +42,40 @@ export function PlanillaLlevaSection() {
     onSuccess: () => setQuitados(new Set()),
   });
   const data: VistaPreviaLleva | undefined = consulta.data;
+  const qc = useQueryClient();
+  const envios = useQuery({
+    queryKey: ["lleva-envios"],
+    queryFn: () => gestionesApi.enviosLleva().then((r) => r.data),
+    // mientras haya planillas en camino se refresca seguido
+    refetchInterval: (q) => (q.state.data?.some((e) => EN_CURSO.includes(e.estado)) ? 10_000 : 60_000),
+  });
+  const aplicador = useQuery({
+    queryKey: ["lleva-aplicador"],
+    queryFn: () => gestionesApi.aplicadorLleva().then((r) => r.data),
+    refetchInterval: 30_000,
+  });
+  const enviar = useMutation({
+    mutationFn: () =>
+      gestionesApi
+        .crearEnvioLleva({
+          cod_men: codMen.trim(),
+          sectores: lista(sectores),
+          ordenes: lista(ordenes),
+          quitar: [...quitados],
+        })
+        .then((r) => r.data),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["lleva-envios"] });
+      consulta.reset();
+      setQuitados(new Set());
+    },
+  });
+  const anular = useMutation({
+    mutationFn: (id: number) => gestionesApi.anularEnvioLleva(id),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["lleva-envios"] }),
+    onError: (e: { response?: { data?: { detail?: string } } }) =>
+      alert(e.response?.data?.detail ?? "No se pudo anular"),
+  });
 
   const totalLlevar = useMemo(
     () => (data?.sectores ?? []).filter((s) => !quitados.has(s.cod_sec)).reduce((t, s) => t + s.guias, 0),
@@ -50,13 +95,21 @@ export function PlanillaLlevaSection() {
   return (
     <div className="bg-white rounded-xl border border-gray-200 p-4 mb-4">
       <h2 className="text-sm font-semibold text-gray-800 mb-1 flex items-center gap-2">
-        <Truck size={16} /> Planilla-lleva: vista previa
+        <Truck size={16} /> Planilla-lleva
+        {aplicador.data && (
+          <span
+            className={`ml-auto text-[11px] font-normal px-2 py-0.5 rounded-full ${aplicador.data.activo ? "bg-green-100 text-green-800" : "bg-red-100 text-red-700"}`}
+            title={aplicador.data.valor ? `Último latido del SCO: ${aplicador.data.valor}` : "Sin latido"}
+          >
+            Aplicador del SCO: {aplicador.data.activo ? "activo" : "detenido"}
+          </span>
+        )}
       </h2>
       <p className="text-xs text-gray-500 mb-3">
-        Opción 4 del menú <span className="font-mono">plan</span>. Muestra qué guías de cajonera se
-        llevaría el operador con esos sectores (incluye los homólogos de sec_uni). Con{" "}
-        <span className="font-mono">ANT</span> trae los sectores guardados del operador, como en el
-        SCO. La planilla se sigue generando en el SCO.
+        Opción 4 del menú <span className="font-mono">plan</span>. Muestra las guías de cajonera que se
+        llevaría el operador con esos sectores (incluye los homólogos de sec_uni; con{" "}
+        <span className="font-mono">ANT</span> trae sus sectores guardados). <b>Crear planilla</b> la manda
+        al SCO, que la aplica como la opción 4 y le pone el número; en uno o dos minutos aparece abajo.
       </p>
       <form
         onSubmit={(e) => { e.preventDefault(); consulta.mutate(); }}
@@ -163,9 +216,89 @@ export function PlanillaLlevaSection() {
                   </tr>
                 </tbody>
               </table>
+              <div className="flex items-center gap-3 mt-3">
+                <button
+                  type="button"
+                  onClick={() => enviar.mutate()}
+                  disabled={totalLlevar === 0 || enviar.isPending}
+                  className="flex items-center gap-1.5 px-4 py-2 text-sm bg-primary hover:bg-primary-hover text-white rounded-lg font-medium disabled:opacity-50"
+                >
+                  <Send size={14} /> {enviar.isPending ? "Creando…" : `Crear planilla (${totalLlevar.toLocaleString()} guías)`}
+                </button>
+                {aplicador.data && !aplicador.data.activo && (
+                  <span className="text-xs text-red-600">
+                    El aplicador del SCO está detenido: la planilla quedará en cola hasta que arranque.
+                  </span>
+                )}
+                {enviar.isError && (
+                  <span className="text-xs text-red-600">
+                    {(enviar.error as { response?: { data?: { detail?: string } } }).response?.data?.detail ??
+                      "No se pudo crear la planilla."}
+                  </span>
+                )}
+              </div>
             </div>
           )}
         </>
+      )}
+
+      {(envios.data?.length ?? 0) > 0 && (
+        <div className="mt-4 border-t pt-3">
+          <h3 className="text-xs font-semibold text-gray-700 mb-2">Planillas creadas desde el ERP</h3>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs min-w-[720px]">
+              <thead>
+                <tr className="text-left text-gray-500 border-b">
+                  <th className="py-1.5 pr-3">#</th>
+                  <th className="py-1.5 pr-3">Fecha</th>
+                  <th className="py-1.5 pr-3">Operador</th>
+                  <th className="py-1.5 pr-3">Sectores</th>
+                  <th className="py-1.5 pr-3 text-right">Guías</th>
+                  <th className="py-1.5 pr-3">Estado</th>
+                  <th className="py-1.5 pr-3">Planilla</th>
+                  <th className="py-1.5 pr-3">Detalle</th>
+                </tr>
+              </thead>
+              <tbody>
+                {envios.data!.map((e) => (
+                  <tr key={e.id} className="border-b border-gray-100 align-top">
+                    <td className="py-1.5 pr-3 font-mono">{e.id}</td>
+                    <td className="py-1.5 pr-3">{new Date(e.creado_en).toLocaleString("es-CO", { dateStyle: "short", timeStyle: "short" })}</td>
+                    <td className="py-1.5 pr-3"><span className="font-mono">{e.cod_men}</span>{e.operador ? ` · ${e.operador}` : ""}</td>
+                    <td className="py-1.5 pr-3 text-gray-500">{e.sectores.join(", ")}</td>
+                    <td className="py-1.5 pr-3 text-right">
+                      {e.aplicadas != null ? `${e.aplicadas.toLocaleString()} / ` : ""}{e.guias.toLocaleString()}
+                    </td>
+                    <td className="py-1.5 pr-3">
+                      <span className={`px-2 py-0.5 rounded-full text-[11px] ${ESTADO[e.estado].clase}`}>{ESTADO[e.estado].texto}</span>
+                    </td>
+                    <td className="py-1.5 pr-3 font-mono font-semibold">{e.planilla ?? "—"}</td>
+                    <td className="py-1.5 pr-3 text-gray-500">
+                      {e.estado === "en_cola" ? (
+                        <button
+                          type="button"
+                          onClick={() => { if (confirm(`¿Anular la planilla #${e.id} antes de que llegue al SCO?`)) anular.mutate(e.id); }}
+                          className="text-red-600 hover:underline"
+                        >
+                          Anular
+                        </button>
+                      ) : (
+                        <>
+                          {e.omitidas ? `${e.omitidas} omitidas (ya no estaban en cajonera). ` : ""}
+                          {e.estado !== "aplicado" ? e.mensaje : ""}
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="text-[11px] text-gray-400 mt-2">
+            En cola → el replicador la sube al SCO (unos 30 s) → el SCO la aplica y le pone el número (unos 20 s).
+            Las guías que alguien movió mientras tanto se omiten.
+          </p>
+        </div>
       )}
     </div>
   );

@@ -5,7 +5,7 @@ mayúsculas ni espacios (como el `=` de MySQL en bases_web.histo): app/services/
 usa upper(trim(...)) y estos índices son sobre esas mismas expresiones. No son parciales: con un
 WHERE como `trim(lot_esc) <> ''` el planificador no podría usarlos para `upper(trim(lot_esc)) = :p`.
 
-La migración que quita las columnas en claro de operacion.guias pasa a ser la 072.
+La migración que quita las columnas en claro de operacion.guias pasa a ser la 073 (la 072 es lleva_envios).
 
 Revision ID: 071
 Revises: 070

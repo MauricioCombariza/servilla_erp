@@ -126,6 +126,30 @@ export interface VistaPreviaLleva {
   total_guias: number;
 }
 
+/** Planilla-lleva creada en el ERP: el replicador la sube al SCO y plan_erp.prg la aplica. */
+export interface EnvioLleva {
+  id: number;
+  cod_men: string;
+  operador: string | null;
+  sectores: string[];
+  quitados: string[];
+  guias: number;
+  creado_en: string;
+  estado: "en_cola" | "en_sco" | "aplicado" | "rechazado" | "error" | "anulado";
+  planilla: string | null;
+  aplicadas: number | null;
+  omitidas: number | null;
+  mensaje: string | null;
+  entregado_en: string | null;
+  resuelto_en: string | null;
+}
+
+export interface EstadoAplicador {
+  activo: boolean;
+  visto_en: string | null;
+  valor: string | null;
+}
+
 export const gestionesApi = {
   list: (params?: {
     planilla?: string;
@@ -153,6 +177,15 @@ export const gestionesApi = {
 
   vistaPreviaLleva: (body: { cod_men: string; sectores: string[]; ordenes?: string[] }) =>
     api.post<VistaPreviaLleva>("/gestiones/planillas/lleva/vista-previa", body),
+
+  crearEnvioLleva: (body: { cod_men: string; sectores: string[]; ordenes?: string[]; quitar?: string[] }) =>
+    api.post<EnvioLleva>("/gestiones/planillas/lleva/envios", body),
+
+  enviosLleva: () => api.get<EnvioLleva[]>("/gestiones/planillas/lleva/envios"),
+
+  aplicadorLleva: () => api.get<EstadoAplicador>("/gestiones/planillas/lleva/aplicador"),
+
+  anularEnvioLleva: (id: number) => api.post(`/gestiones/planillas/lleva/envios/${id}/anular`),
 
   estadisticasPlanilla: (planilla: string, cod_men?: string) =>
     api.get<EstadisticasPlanilla>(
