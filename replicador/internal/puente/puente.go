@@ -2,11 +2,11 @@
 // (Ola 2, mientras el SCO sea el maestro de la cajonera).
 //
 // Cada ciclo (unos 30 s):
-//  1. Sube cada envío nuevo de <esquema>.lleva_salida como lleva_<id>.txt al recurso [erp_lleva]
+//  1. Sube cada envío nuevo de <esquema>.lleva_salida como llNNNNNN.txt al recurso [erp_lleva]
 //     (/datos/guias/erp_lleva/). Primero lo marca como entregado (así el ERP ya no lo puede
 //     anular); si la subida falla, lo desmarca. Nunca sube un envío que ya tenga .apl o .res allá:
 //     plan_erp.prg lo aplicaría dos veces.
-//  2. Copia cada lleva_<id>.res nuevo (resultado del aplicador) a <esquema>.lleva_resultado.
+//  2. Copia cada llNNNNNN.res nuevo (resultado del aplicador) a <esquema>.lleva_resultado.
 //  3. Copia vivo.txt (latido del aplicador) a <esquema>.latido; visto_en solo cambia si el
 //     contenido cambió, así el reloj del SCO no importa.
 //
@@ -49,7 +49,12 @@ type Resumen struct {
 	Latido              string
 }
 
-var nombreRes = regexp.MustCompile(`^lleva_(\d+)\.res$`)
+// FoxPro 2.6 Unix recorta a 8 letras los nombres de archivo que crea: con "lleva_123.res" el
+// resultado del envío 123 caería en "lleva_12.res". Por eso llNNNNNN (2 + 6 dígitos).
+var nombreRes = regexp.MustCompile(`^ll(\d{6})\.res$`)
+
+// Nombre base del envío en el SCO: ll000123.
+func Base(id int) string { return fmt.Sprintf("ll%06d", id) }
 
 func (p Puente) t(tabla string) string {
 	e := p.Esquema
@@ -93,7 +98,7 @@ func (p Puente) subir(ctx context.Context) (int, error) {
 	}
 	subidos := 0
 	for _, e := range envios {
-		base := "lleva_" + strconv.Itoa(e.id)
+		base := Base(e.id)
 		// Reclamarlo primero: desde aquí el ERP ya no lo anula.
 		tag, err := p.Pool.Exec(ctx, "UPDATE "+p.t("lleva_salida")+
 			" SET entregado_en = now() WHERE id = $1 AND entregado_en IS NULL", e.id)
@@ -124,7 +129,7 @@ func (p Puente) subir(ctx context.Context) (int, error) {
 }
 
 func (p Puente) resultados(ctx context.Context) (int, error) {
-	nombres, err := p.Carpeta.Listar(ctx, "lleva_*.res")
+	nombres, err := p.Carpeta.Listar(ctx, "ll*.res")
 	if err != nil {
 		return 0, err
 	}
@@ -207,7 +212,7 @@ type Samba struct {
 	Recurso string
 }
 
-// "  lleva_12.res     A       31  Thu Dec 10 16:38:17 2026"
+// "  ll000012.res     A       31  Thu Dec 10 16:38:17 2026"
 var lineaLs = regexp.MustCompile(`^\s+(\S+)\s+[A-Z]*\s+\d+\s+\w{3} \w{3}\s+\d+ \d\d:\d\d:\d\d \d{4}\s*$`)
 
 func (s Samba) Listar(ctx context.Context, patron string) ([]string, error) {
