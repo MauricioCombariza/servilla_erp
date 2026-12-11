@@ -322,7 +322,7 @@ def _fetch_pendientes_courier_sync(codigos: list[int], corte: str) -> list[dict]
                     WHERE CAST(TRIM(cod_men) AS UNSIGNED) IN ({placeholders})
                       AND f_emi >= %s
                       AND CAST(TRIM(orden) AS UNSIGNED) BETWEEN %s AND %s
-                      AND retorno NOT IN ('D', 'o')
+                      AND retorno NOT IN ('D', 'o', 'F')
                       AND ret_esc IN ('i', 'p')
                     """,
                     (*codigos, corte, PENDIENTES_ORDEN_INICIO, PENDIENTES_ORDEN_FIN),

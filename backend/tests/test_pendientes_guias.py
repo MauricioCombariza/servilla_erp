@@ -83,6 +83,7 @@ async def preparar(limpio, monkeypatch):  # noqa: F811
     await guia("C-MAYUS", "09981 ", 10, ret_esc=" P ")        # ceros, espacios y mayúsculas como en MySQL
     await guia("C-DEV-LEG", "9981", 10, retorno="D")          # devuelta en el legado
     await guia("C-ENT-LEG", "9981", 10, ret_esc="e")          # entregada en el legado
+    await guia("C-FALTA", "9981", 10, retorno="F")            # faltante: aún no nos llega, no se le manda al courier
     await guia("C-OTRO-LOTE", "9981", 10, orden="999")
     await guia("C-ORDEN-TXT", "9981", 10, orden="IM20261203")  # no rompe el CAST
     await guia("C-200", "9981", 200)                          # fuera de los 180 días del courier
@@ -152,7 +153,7 @@ async def test_excel_descifra_y_registra(client, headers):
     valores = _valores(r.content)
     assert COURIER <= valores
     assert {"ANA GÓMEZ", "CL 63 # 27-12"} <= valores
-    assert not valores & {"C-DEV-LEG", "C-ENT-LEG", "C-OTRO-LOTE", "C-200", "C-A-MENS", "C-SIN-MEN", "M-30"}
+    assert not valores & {"C-DEV-LEG", "C-ENT-LEG", "C-FALTA", "C-OTRO-LOTE", "C-200", "C-A-MENS", "C-SIN-MEN", "M-30"}
     assert all(not isinstance(v, bytes) for v in valores)
 
     [a] = await _accesos()

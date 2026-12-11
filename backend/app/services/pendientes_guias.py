@@ -4,7 +4,8 @@ Reemplaza la consulta a bases_web.histo (MariaDB del servidor WEB, hallazgo S1),
 reglas que `bases_web._fetch_pendientes_courier_sync`:
 - el mensajero entre los códigos pedidos, `orden` en el lote activo
   (PENDIENTES_ORDEN_INICIO..FIN) y `f_emi >= corte`;
-- ni entregada ni devuelta en el legado: `retorno` no es D/o y `ret_esc` es i/p. En MySQL esas
+- ni entregada ni devuelta en el legado, ni faltante: `retorno` no es D/o/F (F = faltante: la guía
+  aún no nos llega, así que no se le pide al courier; decisión del 2026-12-11) y `ret_esc` es i/p. En MySQL esas
   comparaciones no distinguen mayúsculas ni espacios al final, así que aquí van con
   lower(trim(...)); un `retorno` vacío o NULL cuenta como pendiente (en histo es '').
 
@@ -58,7 +59,7 @@ _PENDIENTES = f"""
           LEFT JOIN operacion.guias_mensajero gm ON gm.serial = g.serial
          WHERE g.f_emi >= :corte
            AND {_entero('g.orden')} BETWEEN :inicio AND :fin
-           AND coalesce(lower(trim(g.retorno)), '') NOT IN ('d', 'o')
+           AND coalesce(lower(trim(g.retorno)), '') NOT IN ('d', 'o', 'f')
            AND lower(trim(g.ret_esc)) IN ('i', 'p')
       ) p
      WHERE cod = ANY(:codigos)
