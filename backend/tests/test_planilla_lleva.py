@@ -16,6 +16,25 @@ def test_normalizar_sectores_como_el_legado():
         ["012", "007", "234"], ["A1", "0"])
 
 
+def test_separar_rangos_y_sectores_de_bogota():
+    assert pl.separar_sectores(["12, 103-105 V15, 12; A 1, 2M1 _santan ant", "20,V18"]) == [
+        "12", "103-105", "V15, 12", "A 1, 2M1", "_SANTAN", "ANT", "20", "V18"]
+    assert pl.normalizar_sectores(pl.separar_sectores(["107-105, 0, 1-999"])) == (
+        ["105", "106", "107"], ["0", "1-999"])  # al revés se voltea; de más de 200 no se abre
+
+
+def test_resolver_sectores_con_letras():
+    disp = ["V15,12M1", "V15,12M2", "V15, 1M1", "V15,120M1", "V151, 2M1", "A 1, 2M1", "A 10, 1M1",
+            "_SANTAN", "A_SOACHA_1", "A_SOACHA_2"]
+    r = pl.resolver_nombres(["V15, 12", "V15", "A 1", "SANTANDER", "A_SOACHA", "_NADA"], disp)
+    assert r["V15, 12"] == ["V15,12M1", "V15,12M2"]
+    assert r["V15"] == ["V15, 1M1", "V15,120M1", "V15,12M1", "V15,12M2"]
+    assert r["A 1"] == ["A 1, 2M1"]
+    assert r["SANTANDER"] == ["_SANTAN"]
+    assert r["A_SOACHA"] == ["A_SOACHA_1", "A_SOACHA_2"]
+    assert r["_NADA"] == []
+
+
 async def _sql(q: str, **p):
     async with AsyncSessionLocal() as db:
         r = await db.execute(text(q), p)
@@ -115,6 +134,31 @@ async def test_ant_trae_los_sectores_del_operador(cajonera):
     assert r.sectores_digitados == ["012", "020"]
     assert r.descartados == ["_VIP"]
     assert r.total_guias == 4
+
+
+@pytest.mark.skipif(settings.environment != "test", reason="borra tablas: solo en bases de prueba")
+async def test_rango_y_sectores_con_letras(cajonera):
+    await _guia("LT01", "V15,12M1")
+    await _guia("LT02", "V15,12M2", orden="125003")
+    await _guia("LT03", "V15, 1M1")                      # otro subsector de V15
+    await _guia("LT04", "_SANTAN")
+    await _guia("LT05", "_SANTAN", ret_esc="E")          # ya escaneada: no se lleva
+    r = await _vp(["11-12, V15, 12; SANTANDER, ZZZZ"])
+    assert r.sectores_digitados == ["011", "012", "V15, 12", "SANTANDER"]
+    assert r.descartados == ["ZZZZ"]
+    assert r.homologos["V15, 12"] == ["V15,12M1", "V15,12M2"]
+    por = {s.cod_sec: (s.sector_digitado, s.guias) for s in r.sectores}
+    assert por["V15,12M1"] == ("V15, 12", 1) and por["V15,12M2"] == ("V15, 12", 1)
+    assert por["_SANTAN"] == ("SANTANDER", 1)
+    assert "V15, 1M1" not in por
+    d = {x.sector: x for x in r.detalle_sectores}
+    assert (d["SANTANDER"].guias_cajonera, d["SANTANDER"].guias_j_escaneadas) == (1, 1)
+    assert r.total_guias == 3 + 3                        # 012 (3) + V15, 12 (2) + _SANTAN (1)
+
+    async with AsyncSessionLocal() as db:
+        env = await pl.crear_envio(await db.connection(), "0123", ["V15, 12 SANTANDER"], None, None, None)
+        await db.commit()
+    assert env.guias == 3 and env.sectores == ["V15, 12", "SANTANDER"]
 
 
 def test_leer_resultado_del_sco():

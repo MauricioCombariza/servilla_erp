@@ -35,7 +35,7 @@ export function PlanillaLlevaSection() {
       gestionesApi
         .vistaPreviaLleva({
           cod_men: codMen.trim(),
-          sectores: lista(sectores),
+          sectores: [sectores],
           ordenes: lista(ordenes),
         })
         .then((r) => r.data),
@@ -59,7 +59,7 @@ export function PlanillaLlevaSection() {
       gestionesApi
         .crearEnvioLleva({
           cod_men: codMen.trim(),
-          sectores: lista(sectores),
+          sectores: [sectores],
           ordenes: lista(ordenes),
           quitar: [...quitados],
         })
@@ -108,7 +108,11 @@ export function PlanillaLlevaSection() {
       <p className="text-xs text-gray-500 mb-3">
         Opción 4 del menú <span className="font-mono">plan</span>. Muestra las guías de cajonera que se
         llevaría el operador con esos sectores (incluye los homólogos de sec_uni; con{" "}
-        <span className="font-mono">ANT</span> trae sus sectores guardados). <b>Crear planilla</b> la manda
+        <span className="font-mono">ANT</span> trae sus sectores guardados). <span className="font-mono">103-107</span>{" "}
+        abre el rango; los sectores con letras van con su nombre (<span className="font-mono">V15</span> trae
+        todos sus subsectores, <span className="font-mono">V15, 12</span> solo ese; <span className="font-mono">_SANTAN</span>).
+        Si un sector de Bogotá va seguido de un número, ese número se toma como su subsector: sepárelos con{" "}
+        <span className="font-mono">;</span>. <b>Crear planilla</b> la manda
         al SCO, que la aplica como la opción 4 y le pone el número; en uno o dos minutos aparece abajo.
       </p>
       <form
@@ -125,7 +129,7 @@ export function PlanillaLlevaSection() {
         />
         <input
           type="text"
-          placeholder="Sectores: 12, 20 o ANT"
+          placeholder="Sectores: 12, 103-107, V15, 12; A 1, 2; _SANTAN o ANT"
           value={sectores}
           onChange={(e) => setSectores(e.target.value)}
           className="flex-1 min-w-[200px] border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-primary outline-none"
@@ -139,7 +143,7 @@ export function PlanillaLlevaSection() {
         />
         <button
           type="submit"
-          disabled={!codMen.trim() || lista(sectores).length === 0 || consulta.isPending}
+          disabled={!codMen.trim() || !sectores.trim() || consulta.isPending}
           className="px-4 py-2 text-sm bg-primary hover:bg-primary-hover text-white rounded-lg font-medium disabled:opacity-50"
         >
           {consulta.isPending ? "Consultando…" : "Ver"}
@@ -159,15 +163,15 @@ export function PlanillaLlevaSection() {
               Operador <span className="font-mono font-semibold">{data.cod_men}</span>
               {data.operador ? ` · ${data.operador}` : " · no está en Personal"}
             </span>
-            <span>Sectores: {data.sectores_digitados.join(", ") || "—"}</span>
+            <span>Sectores: {data.sectores_digitados.join(" · ") || "—"}</span>
             {data.sectores_ant.length > 0 && (
-              <span>ANT trajo: {data.sectores_ant.join(", ")}</span>
+              <span>ANT trajo: {data.sectores_ant.join(" · ")}</span>
             )}
           </div>
           {(data.descartados.length > 0 || data.sin_homologos.length > 0) && (
             <div className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mb-2">
               {data.descartados.length > 0 && (
-                <p>No numéricos, descartados (como en el SCO): {data.descartados.join(", ")}</p>
+                <p>No reconocidos (sin guías en cajonera con ese sector): {data.descartados.join(" · ")}</p>
               )}
               {data.sin_homologos.length > 0 && (
                 <p>
@@ -299,7 +303,7 @@ export function PlanillaLlevaSection() {
                     <td className="py-1.5 pr-3 font-mono">{e.id}</td>
                     <td className="py-1.5 pr-3">{new Date(e.creado_en).toLocaleString("es-CO", { dateStyle: "short", timeStyle: "short" })}</td>
                     <td className="py-1.5 pr-3"><span className="font-mono">{e.cod_men}</span>{e.operador ? ` · ${e.operador}` : ""}</td>
-                    <td className="py-1.5 pr-3 text-gray-500">{e.sectores.join(", ")}</td>
+                    <td className="py-1.5 pr-3 text-gray-500">{e.sectores.join(" · ")}</td>
                     <td className="py-1.5 pr-3 text-right">
                       {e.aplicadas != null ? `${e.aplicadas.toLocaleString()} / ` : ""}{e.guias.toLocaleString()}
                     </td>
