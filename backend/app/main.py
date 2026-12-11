@@ -39,6 +39,7 @@ from app.routers.generar_dat import router as generar_dat_router
 from app.routers.paquetes_estancados import router as paquetes_estancados_router
 from app.routers.seguimiento import router as seguimiento_router
 from app.routers.tiempo_entrega import router as tiempo_entrega_router
+from app.routers.consulta_ordenes import router as consulta_ordenes_router
 from app.config import settings
 from app.database import AsyncSessionLocal, engine
 from app.services.imile_automation import imile_automation
@@ -123,6 +124,7 @@ app.include_router(generar_dat_router)
 app.include_router(paquetes_estancados_router)
 app.include_router(seguimiento_router)
 app.include_router(tiempo_entrega_router)
+app.include_router(consulta_ordenes_router)
 
 
 @app.get("/health")
