@@ -17,9 +17,14 @@ el maestro de la cajonera y de las planillas. Este módulo solo deja ver antes q
 cada operador. Cuando el ERP sea el maestro (Ola 2, ver
 actualizacion_programa/docs/diseno_ola2_planillas.md), aquí va la generación.
 
+Diferencias con plan_fis al digitar (2026-12-11): `103-107` abre el rango del 103 al 107, y los
+sectores con letras ya no se descartan: los de Bogotá (`V15`, `V15, 12`, `A 1, 2`) y los de nombre
+(`_SANTAN`, `NORTE`, `A_SOACHA_1`) se buscan tal cual entre los cod_sec de la cajonera, sin pasar
+por sec_uni (ver `separar_sectores` y `resolver_nombres`).
+
 `ANT` entre los sectores trae los guardados para el operador en /datos/guias/sec_gru.dbf
 (legacy.sec_gru, replicada desde el 2026-12-10), como `appe from sec_gru for cod_men=wcod_ope`.
-Pasan por la misma regla: los no numéricos (_NORTE, _VIP, *DEV_18…) se descartan.
+Pasan por la misma regla: los con letras se buscan por nombre y lo que no aparece en cajonera se descarta.
 
 Diferencias con el legado:
 - Cuenta guías (una fila por serial) en vez de sumar nro_imp_g.
@@ -111,11 +116,31 @@ _SQL_SEC_GRU = text("""
 _SQL_OPERADOR = text("SELECT nombre_completo FROM personal WHERE codigo = :c LIMIT 1")
 
 
+MAX_RANGO = 200  # sectores que puede abrir un rango "103-107"
+_RANGO_RE = re.compile(r"^(\d+)\s*-\s*(\d+)$")
+
+
+def expandir_rangos(digitados: list[str]) -> list[str]:
+    """['103-107', '12'] → ['103', '104', '105', '106', '107', '12']. Un rango al revés se voltea;
+    uno de más de MAX_RANGO sectores se deja tal cual (y queda descartado por no ser numérico)."""
+    out: list[str] = []
+    for s in digitados:
+        m = _RANGO_RE.match((s or "").strip())
+        if m:
+            a, b = sorted((int(m.group(1)), int(m.group(2))))
+            if b - a < MAX_RANGO:
+                out.extend(str(n) for n in range(a, b + 1))
+                continue
+        out.append(s)
+    return out
+
+
 def normalizar_sectores(digitados: list[str]) -> tuple[list[str], list[str]]:
-    """('12', ' 7 ', 'A1', '0') → (['012', '007'], ['A1', '0']), sin repetidos y en orden."""
+    """('12', ' 7 ', '20-22', 'A1', '0') → (['012', '007', '020', '021', '022'], ['A1', '0']), sin
+    repetidos y en orden. Lo no numérico sale aparte: puede ser un sector por nombre (`_SANTAN`)."""
     validos: list[str] = []
     descartados: list[str] = []
-    for s in digitados:
+    for s in expandir_rangos(digitados):
         s = (s or "").strip().upper()
         if not s:
             continue
@@ -123,9 +148,75 @@ def normalizar_sectores(digitados: list[str]) -> tuple[list[str], list[str]]:
             v = str(int(s)).zfill(3)[-3:]
             if v not in validos:
                 validos.append(v)
-        else:
+        elif s not in descartados:
             descartados.append(s)
     return validos, descartados
+
+
+# Sectores con letras que hoy tienen guías en cajonera (j/i): _SANTAN, _NORTE, A_SOACHA_1…
+_SQL_SECTORES_LETRAS = text("""
+    SELECT DISTINCT btrim(cod_sec) AS cod_sec
+      FROM operacion.guias
+     WHERE btrim(retorno) = 'j' AND btrim(ret_esc) = 'i'
+       AND btrim(cod_sec) ~ '^[^0-9 ]' AND btrim(cod_sec) ~ '[A-Za-z]'
+""")
+
+
+def _canon(x: str) -> str:
+    """'_SANTAN' → 'SANTAN', 'V15, 12' → 'V15,12', 'a 1, 2' → 'A1,2': sin espacios ni '_'/'*' inicial."""
+    return re.sub(r"\s+", "", x.upper()).lstrip("_*")
+
+
+def es_nombre_sector(digitado: str) -> bool:
+    """Con letras: un sector de Bogotá (V15, A 1, 2) o un nombre (_SANTAN, NORTE). 'AB' no alcanza."""
+    k = _canon(digitado)
+    return any(ch.isalpha() for ch in k) and (any(ch.isdigit() for ch in k) or len(k) >= 3)
+
+
+def resolver_nombres(nombres: list[str], disponibles: list[str]) -> dict[str, list[str]]:
+    """Cada sector con letras digitado → los cod_sec en cajonera que le corresponden, comparando sin
+    espacios ni '_' inicial:
+    - 'V15' da todos sus subsectores (V15, 12 · V15, 1M1…) pero no V151; 'V15, 12' da solo ese.
+    - 'A_SOACHA' da A_SOACHA_1 y A_SOACHA_2; 'SANTAN', '_SANTAN' o 'SANTANDER' dan _SANTAN."""
+    out: dict[str, list[str]] = {}
+    for n in nombres:
+        b = _canon(n)
+        elegidos = []
+        for c in disponibles:
+            k = _canon(c)
+            if not k:
+                continue
+            if k == b or (k.startswith(b) and not k[len(b)].isdigit()):
+                elegidos.append(c)
+            elif len(k) >= 3 and not any(ch.isdigit() for ch in k) and b.startswith(k):
+                elegidos.append(c)   # nombre largo digitado (SANTANDER) para el corto guardado (_SANTAN)
+        out[n] = sorted(elegidos)
+    return out
+
+
+# Un sector digitado: ANT · rango 103-107 · Bogotá (letra + número y su subsector: V15, 12 · A 1, 2)
+# · nombre (_SANTAN, A_SOACHA_1) · número suelto. Lo demás (comas, espacios, ';') separa.
+_TOKEN_RE = re.compile(r"""
+      (?P<ant>\bANT\b)
+    | (?P<rango>\d+\s*-\s*\d+)
+    | (?P<bogota>[A-Z]\s?\d+(?:\s*,\s*\d[0-9A-Z]*)?)(?![0-9A-Z_])
+    | (?P<nombre>[A-Z_*][A-Z0-9_*]*)
+    | (?P<num>\d+)
+""", re.VERBOSE)
+
+
+def separar_sectores(digitados: list[str]) -> list[str]:
+    """['12, 103-105 V15, 12; A 1, 2 _santan'] → ['12', '103-105', 'V15, 12', 'A 1, 2', '_SANTAN'].
+    Un sector de Bogotá se lleva el subsector que le sigue: para traer todo V15 y además el 20,
+    se escribe '20, V15' o 'V15; 20'."""
+    out: list[str] = []
+    for texto in digitados:
+        for parte in re.split(r"[;\n]+", (texto or "").upper()):
+            for m in _TOKEN_RE.finditer(parte):
+                t = re.sub(r"\s*,\s*", ", ", m.group(0).strip())
+                if t and t not in out:
+                    out.append(t)
+    return out
 
 
 async def _leer(conn: AsyncConnection, sql, params: dict, tabla: str) -> list:
@@ -146,12 +237,21 @@ async def vista_previa(
     conn: AsyncConnection, cod_men: str, sectores: list[str], ordenes: list[str] | None = None,
 ) -> VistaPreviaLleva:
     cod = (cod_men or "").strip()
+    sectores = separar_sectores(sectores)
     ant: list[str] = []
     if any((s or "").strip().upper() == "ANT" for s in sectores):
         ant = [f.cod_sec for f in await _leer(conn, _SQL_SEC_GRU, {"c": cod}, "sec_gru")]
     pedidos = [s for s in sectores if (s or "").strip().upper() != "ANT"] + ant
     validos, descartados = normalizar_sectores(pedidos)
     ords = sorted({o.strip() for o in (ordenes or []) if o and o.strip()})
+
+    # Lo que tiene letras se busca como nombre de sector; lo que no aparece sigue descartado.
+    por_nombre: dict[str, list[str]] = {}
+    nombres = [d for d in descartados if es_nombre_sector(d)]
+    if nombres:
+        disponibles = [f.cod_sec for f in await conn.execute(_SQL_SECTORES_LETRAS)]
+        por_nombre = {n: cs for n, cs in resolver_nombres(nombres, disponibles).items() if cs}
+        descartados = [d for d in descartados if d not in por_nombre]
 
     homologos: dict[str, list[str]] = {s: [] for s in validos}
     info: dict[str, dict] = {s: {"alias": "", "localidad": "", "defs": {}} for s in validos}
@@ -173,16 +273,25 @@ async def vista_previa(
     for s, hs in homologos.items():
         for h in hs:
             origen.setdefault(h, s)
+    # Los sectores por nombre van exactos (no por los 6 primeros caracteres como los homólogos)
+    exactos: dict[str, str] = {}
+    for n, cs in por_nombre.items():
+        homologos[n] = cs
+        info[n] = {"alias": "", "localidad": "", "defs": {}}
+        for c in cs:
+            exactos.setdefault(c, n)
 
     por_sec: dict[str, dict] = defaultdict(lambda: {"guias": 0, "ordenes": set()})
-    if origen:
-        patrones = sorted({_like(h) for h in origen})
+    patrones = sorted({_like(h) for h in origen} | {re.sub(r"([\\%_])", r"\\\1", c) for c in exactos})
+    if patrones:
         for f in await conn.execute(_SQL_GUIAS, {"patrones": patrones, "ordenes": ords}):
             d = por_sec[f.cod_sec]
             d["guias"] += f.n
             d["ordenes"].add(f.orden)
 
     def sector_de(cod_sec: str) -> str:
+        if cod_sec in exactos:
+            return exactos[cod_sec]
         # El homólogo más largo que sea prefijo (comparando los primeros 6 caracteres).
         candidatos = [h for h in origen if cod_sec.startswith(h[:6])]
         return origen[max(candidatos, key=len)] if candidatos else ""
@@ -193,7 +302,7 @@ async def vista_previa(
         for c, d in sorted(por_sec.items())
     ]
     j_esc: dict[str, int] = defaultdict(int)
-    if origen:
+    if patrones:
         for f in await conn.execute(_SQL_J_ESCANEADAS, {"patrones": patrones}):
             j_esc[sector_de(f.cod_sec)] += f.n
     en_caj: dict[str, int] = defaultdict(int)
@@ -205,11 +314,11 @@ async def vista_previa(
             homologos=[HomologoSector(cod_sec=h, definicion=info[s]["defs"].get(h, "")) for h in homologos[s]],
             guias_cajonera=en_caj.get(s, 0), guias_j_escaneadas=j_esc.get(s, 0),
         )
-        for s in validos
+        for s in [*validos, *por_nombre]
     ]
     operador = (await conn.execute(_SQL_OPERADOR, {"c": cod})).scalar() if cod else None
     return VistaPreviaLleva(
-        cod_men=cod, operador=operador, sectores_ant=ant, sectores_digitados=validos, descartados=descartados,
+        cod_men=cod, operador=operador, sectores_ant=ant, sectores_digitados=[*validos, *por_nombre], descartados=descartados,
         sin_homologos=sin_homologos, homologos=homologos, sectores=filas_sec,
         total_guias=sum(s.guias for s in filas_sec), detalle_sectores=detalle,
     )
@@ -293,6 +402,7 @@ async def crear_envio(
     conn: AsyncConnection, cod_men: str, sectores: list[str], ordenes: list[str] | None,
     quitar: list[str] | None, usuario_id: int | None,
 ) -> EnvioLleva:
+    sectores = separar_sectores(sectores)
     vp = await vista_previa(conn, cod_men, sectores, ordenes)
     quitados = sorted({(q or "").strip() for q in (quitar or []) if (q or "").strip()})
     secs = [s.cod_sec for s in vp.sectores if s.cod_sec not in quitados]
