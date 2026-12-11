@@ -120,29 +120,37 @@ def transformar_dashboard(
 
     df["serial"] = df["serial"].astype(str)
     df["cod_men"] = pd.to_numeric(df["cod_men"], errors="coerce").fillna(0).astype(int)
+    columnas_derivadas(df, courier_externo, corregir=corregir)
+    return df[list(COLUMNAS_SALIDA)]
+
+
+def columnas_derivadas(df: pd.DataFrame, courier_externo: set[int], *, corregir: bool) -> pd.DataFrame:
+    """Los ajustes de updateDashboard.py sobre las columnas de la guía, en el mismo `df`:
+    cliente, planilla, colum_ciudad y estado. No toca las demás columnas (cod_men, retorno…).
+    Lo usan `transformar_dashboard` y la consulta de órdenes (consulta_ordenes.py)."""
+    cod_men = pd.to_numeric(df["cod_men"], errors="coerce").fillna(0).astype(int)
+    serial = df["serial"].astype(str)
+    df["cliente"] = np.where(serial.str.len() == 16, "Carvajal", df["no_entidad"])
 
     # courier_externo usa la planilla; mensajeros y el resto, lot_esc.
-    df["planilla"] = np.where(df["cod_men"].isin(courier_externo), df["planilla"], df["lot_esc"])
-    df["colum_ciudad"] = np.where(
-        df["cod_men"].isin(_NACIONALES) | (df["cod_men"] >= 1000), "nacional", "local"
-    )
+    df["planilla"] = np.where(cod_men.isin(courier_externo), df["planilla"], df["lot_esc"])
+    df["colum_ciudad"] = np.where(cod_men.isin(_NACIONALES) | (cod_men >= 1000), "nacional", "local")
 
-    df["retorno"] = df["retorno"].astype(str)
-    df["ret_esc"] = df["ret_esc"].astype(str)
+    retorno = df["retorno"].astype(str)
+    ret_esc = df["ret_esc"].astype(str)
     dir_errada = "o" if corregir else "0"  # error 1
     df["estado"] = np.where(
-        df["retorno"].isin(["D"]) | df["ret_esc"].isin(["D"]), df["motivo"],
+        retorno.isin(["D"]) | ret_esc.isin(["D"]), df["motivo"],
         np.where(
-            df["retorno"].isin([dir_errada]), "Dirección Errada",
-            np.where(df["retorno"].isin(["E"]) | df["ret_esc"].isin(["E"]), "Entrega", "0"),
+            retorno.isin([dir_errada]), "Dirección Errada",
+            np.where(retorno.isin(["E"]) | ret_esc.isin(["E"]), "Entrega", "0"),
         ),
     )
     if corregir:  # errores 2 y 3: el mapeo *DEV_ sí se aplica, con o sin espacio
         sin_estado = df["estado"] == "0"
         mapeado = df.loc[sin_estado, "cod_sec"].map(_norm_cod_sec).map(MAPEO_DEV)
         df.loc[sin_estado, "estado"] = mapeado.fillna("0")
-
-    return df[list(COLUMNAS_SALIDA)]
+    return df
 
 
 def a_csv(df: pd.DataFrame) -> pd.DataFrame:

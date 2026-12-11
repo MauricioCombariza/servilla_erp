@@ -4,7 +4,7 @@ import {
   Users, UserCheck, ShoppingCart, FileText, BarChart2,
   Clock, Timer, DollarSign, Truck, Receipt, Wallet, Calculator, List, ClipboardCheck,
   LogOut, Menu, X, ArrowDownCircle, ArrowUpCircle, Search, Building2, MapPin, PackageCheck,
-  ScanLine, Radio, RotateCcw, ShieldCheck, Hexagon, Image as ImageIcon, FileCog, Upload, PackageOpen, MapPinned, Hourglass, ListChecks, KeyRound
+  ScanLine, Radio, RotateCcw, ShieldCheck, Hexagon, Image as ImageIcon, FileCog, Upload, PackageOpen, MapPinned, Hourglass, ListChecks, KeyRound, FileSearch
 } from "lucide-react";
 import { useState } from "react";
 import { useAuthStore } from "@/store/authStore";
@@ -44,6 +44,7 @@ const navItems = [
   { to: "/asignacion-zonas", label: "Asignación de Zonas", icon: MapPinned, pageKey: "asignacion_zonas" },
   { to: "/paquetes-estancados", label: "Paquetes Estancados", icon: Hourglass, pageKey: "paquetes_estancados" },
   { to: "/tiempo-entrega", label: "Tiempo de Entrega", icon: Timer, pageKey: "tiempo_entrega" },
+  { to: "/consulta-ordenes", label: "Consulta de Órdenes", icon: FileSearch, pageKey: "consulta_ordenes" },
   { to: "/seguimiento", label: "Tareas y Proyectos", icon: ListChecks, pageKey: "seguimiento_tareas" },
   { to: "/admin/usuarios-roles", label: "Administración", icon: ShieldCheck, adminOnly: true },
 ];

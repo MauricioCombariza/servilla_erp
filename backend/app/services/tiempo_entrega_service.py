@@ -180,27 +180,32 @@ def detectar_alertas(horas_reales: float | None, horas_ajustadas: float | None,
 
 async def listar(db: AsyncSession, desde: date, hasta: date) -> list[GuiaTiempoEntrega]:
     filas = (await db.execute(_SQL, {"desde": desde, "hasta": hasta})).all()
-    guias = []
-    for r in filas:
-        inicio, devoluciones, reprog_fila = r.fecha_llegada_ds, r.devoluciones, r.reprogramaciones
-        fuente = FUENTE_TRACKING if devoluciones is not None else None
-        if devoluciones is None and necesita_tracking(r.inicio_bodega, r.fecha_entrega) is False:
-            inicio, devoluciones, reprog_fila, fuente = r.inicio_bodega, 0, 0, FUENTE_BODEGA
-        reprog = reprog_fila or 0
-        reales, ajustadas, cumple = calcular(inicio, r.fecha_entrega, devoluciones, reprog)
-        if cumple is None:
-            fuente = None  # tracking guardado sin llegada a la estación
-        guias.append(GuiaTiempoEntrega(
-            serial=r.serial, cod_men=(r.cod_men or "").strip() or None, mensajero=r.mensajero,
-            devoluciones=devoluciones, reprogramaciones=reprog_fila,
-            fecha_inicial=inicio,
-            fecha_entrega=r.fecha_entrega, horas_reales=reales, horas_ajustadas=ajustadas,
-            cumple=cumple,
-            alertas=detectar_alertas(reales, ajustadas, devoluciones, reprog),
-            fuente_inicio=fuente,
-            zona=r.zona,
-        ))
-    return guias
+    return [medir(r, cod_men=r.cod_men, mensajero=r.mensajero, zona=r.zona) for r in filas]
+
+
+def medir(r, *, cod_men: str | None = None, mensajero: str | None = None,
+          zona: str | None = None) -> GuiaTiempoEntrega:
+    """Tiempo de entrega de una fila con serial, fecha_llegada_ds, fecha_entrega (no nula),
+    inicio_bodega, devoluciones y reprogramaciones (las columnas de `_SQL`). También lo usa
+    la consulta de órdenes (consulta_ordenes.py)."""
+    inicio, devoluciones, reprog_fila = r.fecha_llegada_ds, r.devoluciones, r.reprogramaciones
+    fuente = FUENTE_TRACKING if devoluciones is not None else None
+    if devoluciones is None and necesita_tracking(r.inicio_bodega, r.fecha_entrega) is False:
+        inicio, devoluciones, reprog_fila, fuente = r.inicio_bodega, 0, 0, FUENTE_BODEGA
+    reprog = reprog_fila or 0
+    reales, ajustadas, cumple = calcular(inicio, r.fecha_entrega, devoluciones, reprog)
+    if cumple is None:
+        fuente = None  # tracking guardado sin llegada a la estación
+    return GuiaTiempoEntrega(
+        serial=r.serial, cod_men=(cod_men or "").strip() or None, mensajero=mensajero,
+        devoluciones=devoluciones, reprogramaciones=reprog_fila,
+        fecha_inicial=inicio,
+        fecha_entrega=r.fecha_entrega, horas_reales=reales, horas_ajustadas=ajustadas,
+        cumple=cumple,
+        alertas=detectar_alertas(reales, ajustadas, devoluciones, reprog),
+        fuente_inicio=fuente,
+        zona=zona,
+    )
 
 
 def necesita_tracking(inicio_bodega: datetime | None, fecha_entrega: datetime) -> bool | None:
