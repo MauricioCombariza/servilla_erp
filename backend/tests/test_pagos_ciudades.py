@@ -62,6 +62,7 @@ async def pc_data():
             {"a": PLANILLA_A, "b": PLANILLA_B},
         )
         await db.execute(text("DELETE FROM personal WHERE codigo = :c"), {"c": COD})
+        await db.execute(text("DELETE FROM operacion.guias WHERE serial IN ('PC-A-1', 'PC-A-2')"))
         await db.commit()
 
     async with AsyncSessionLocal() as db:
@@ -100,6 +101,16 @@ async def pc_data():
                 {"serial": serial, "planilla": planilla, "cod": COD, "mid": courier_id,
                  "ambito": ambito, "precio": precio},
             )
+        # En el legado: PC-A-1 sigue abierta, PC-A-2 ya se entregó; las de B no están (cuentan 0)
+        for recno, (serial, ret_esc) in enumerate([("PC-A-1", "i"), ("PC-A-2", "e")], start=990001):
+            await db.execute(
+                text("""
+                    INSERT INTO operacion.guias (serial, tabla_legacy, recno_legacy, hash_legacy, orden,
+                                                 retorno, ret_esc)
+                    VALUES (:serial, 'guia9901', :recno, 0, '123000', '', :ret_esc)
+                """),
+                {"serial": serial, "recno": recno, "ret_esc": ret_esc},
+            )
         await db.commit()
 
     yield {"cod_mensajero": COD, "planilla_a": PLANILLA_A, "planilla_b": PLANILLA_B}
@@ -125,11 +136,13 @@ async def test_planillas_disponibles_calcula_local_nacional(client, auth_headers
     assert a["cantidad_nacional"] == 1
     assert a["valor_total"] == 1300.0
     assert a["ya_incluida"] is False
+    assert a["pendientes"] == 1  # PC-A-1 sigue abierta en el legado
 
     b = rows[pc_data["planilla_b"]]
     assert b["cantidad_local"] == 2
     assert b["cantidad_nacional"] == 0
     assert b["valor_total"] == 1000.0
+    assert b["pendientes"] == 0
 
 
 @pytest.mark.asyncio

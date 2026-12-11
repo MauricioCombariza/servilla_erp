@@ -16,6 +16,8 @@ class PlanillaCalculada(BaseModel):
     valor_total: float
     ya_incluida: bool
     prefactura_id: int | None = None
+    # Guías de la planilla aún sin cerrar en el legado (misma regla de /pendientes-entrega)
+    pendientes: int = 0
 
 
 class PrefacturaCourierCreate(BaseModel):
