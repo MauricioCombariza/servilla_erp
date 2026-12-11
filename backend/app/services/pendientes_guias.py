@@ -43,6 +43,12 @@ def _entero(col: str) -> str:
 # numérico: el legado trae 'NA' cuando falló la asignación de zonas, y eso no puede ganarle a histo.
 _SG, _LEG, _HIS = _entero("sg.cod_men"), _entero("g.cod_men"), _entero("gm.cod_men")
 
+# Guía abierta en el legado (alias `g` = operacion.guias): del lote activo y ni entregada, ni devuelta,
+# ni faltante. Pide :inicio y :fin. La usan los pendientes y el aviso de /pagos-ciudades.
+ABIERTA = f"""{_entero('g.orden')} BETWEEN :inicio AND :fin
+           AND coalesce(lower(trim(g.retorno)), '') NOT IN ('d', 'o', 'f')
+           AND lower(trim(g.ret_esc)) IN ('i', 'p')"""
+
 _PENDIENTES = f"""
     SELECT serial, orden, CAST(cod AS text) AS cod_men, fuente_cod_men, f_emi, f_lleva, no_entidad,
            NULL AS nombred, NULL AS dirdes1, cod_sec, ciudad1, dpto1, retorno, ret_esc, motivo, planilla
@@ -58,11 +64,21 @@ _PENDIENTES = f"""
           LEFT JOIN seriales_gestion sg ON sg.serial = g.serial
           LEFT JOIN operacion.guias_mensajero gm ON gm.serial = g.serial
          WHERE g.f_emi >= :corte
-           AND {_entero('g.orden')} BETWEEN :inicio AND :fin
-           AND coalesce(lower(trim(g.retorno)), '') NOT IN ('d', 'o', 'f')
-           AND lower(trim(g.ret_esc)) IN ('i', 'p')
+           AND {ABIERTA}
       ) p
      WHERE cod = ANY(:codigos)
+"""
+
+# Guías abiertas de cada planilla escaneada en /planillas: las que aún no se cierran en el legado.
+_ABIERTAS_POR_PLANILLA = f"""
+    SELECT sg.planilla, count(DISTINCT g.serial) AS abiertas
+      FROM seriales_gestion sg
+      JOIN operacion.guias g ON g.serial = sg.serial
+     WHERE sg.planilla = ANY(:planillas)
+       AND sg.cod_men = :cod_men
+       AND sg.estado != 'anulado'
+       AND {ABIERTA}
+     GROUP BY sg.planilla
 """
 
 # Descifra solo si la fila está cifrada con la llave cargada (igual que guias_consulta._SELECT)
@@ -84,6 +100,17 @@ async def pendientes(c: AsyncConnection, codigos: list[int], corte: date) -> lis
         "inicio": PENDIENTES_ORDEN_INICIO, "fin": PENDIENTES_ORDEN_FIN,
     })
     return [dict(f._mapping) for f in filas]
+
+
+async def abiertas_por_planilla(c: AsyncConnection, cod_men: str, planillas: list[str]) -> dict[str, int]:
+    """{planilla: guías aún pendientes en el legado}; las planillas en cero no aparecen."""
+    if not planillas:
+        return {}
+    filas = await c.execute(text(_ABIERTAS_POR_PLANILLA), {
+        "planillas": list(planillas), "cod_men": cod_men,
+        "inicio": PENDIENTES_ORDEN_INICIO, "fin": PENDIENTES_ORDEN_FIN,
+    })
+    return {f.planilla: f.abiertas for f in filas}
 
 
 async def descifrar(c: AsyncConnection, llaves: Llaves, seriales: list[str]) -> dict[str, tuple[str | None, str | None]]:

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { DollarSign, Pencil, Trash2, CheckCircle2, X, ChevronDown, ChevronRight, SlidersHorizontal } from "lucide-react";
+import { DollarSign, Pencil, Trash2, CheckCircle2, X, ChevronDown, ChevronRight, SlidersHorizontal, AlertTriangle } from "lucide-react";
 import api from "@/api/client";
 import { personalApi } from "@/api/personal";
 import { CurrencyCell } from "@/components/ui/CurrencyCell";
@@ -23,6 +23,8 @@ interface PlanillaCalculada {
   valor_total: number;
   ya_incluida: boolean;
   prefactura_id: number | null;
+  /** Guías de la planilla aún sin cerrar en el legado (misma regla de /pendientes-entrega). */
+  pendientes: number;
 }
 
 interface PrefacturaPlanilla {
@@ -194,6 +196,8 @@ function PlanillasTab({ qc, onCreated }: { qc: ReturnType<typeof useQueryClient>
   const totalLocal = filas.reduce((s, p) => s + p.cantidad_local, 0);
   const totalNacional = filas.reduce((s, p) => s + p.cantidad_nacional, 0);
   const totalValor = filas.reduce((s, p) => s + p.valor_total, 0);
+  const totalPendientes = filas.reduce((s, p) => s + p.pendientes, 0);
+  const conPendientes = filas.filter((p) => p.pendientes > 0).map((p) => ({ planilla: p.planilla, pendientes: p.pendientes }));
 
   return (
     <div>
@@ -225,7 +229,7 @@ function PlanillasTab({ qc, onCreated }: { qc: ReturnType<typeof useQueryClient>
             <table className="w-full text-sm">
               <thead className="bg-gray-50 border-b border-gray-200">
                 <tr>
-                  {["", "Planilla", "Fecha", "Local", "Nacional", "P. local prom.", "P. nac. prom.", "Valor total", "Estado"].map((h) => (
+                  {["", "Planilla", "Fecha", "Local", "Nacional", "P. local prom.", "P. nac. prom.", "Valor total", "Pendientes", "Estado"].map((h) => (
                     <th key={h} className="text-left px-4 py-3 font-medium text-gray-600 text-xs uppercase tracking-wide">{h}</th>
                   ))}
                 </tr>
@@ -246,6 +250,12 @@ function PlanillasTab({ qc, onCreated }: { qc: ReturnType<typeof useQueryClient>
                     <td className="px-4 py-3 text-gray-600"><CurrencyCell value={p.precio_nac_promedio} /></td>
                     <td className="px-4 py-3 font-semibold text-gray-900"><CurrencyCell value={p.valor_total} /></td>
                     <td className="px-4 py-3">
+                      {p.pendientes > 0
+                        ? <span className="px-2 py-0.5 rounded text-xs font-semibold bg-amber-50 text-amber-700"
+                            title="Guías de esta planilla que aún no se cierran en el legado">{p.pendientes}</span>
+                        : <span className="text-xs text-gray-400">0</span>}
+                    </td>
+                    <td className="px-4 py-3">
                       {p.ya_incluida
                         ? <span className="px-2 py-0.5 rounded text-xs font-medium bg-gray-100 text-gray-500">En prefactura #{p.prefactura_id}</span>
                         : <span className="px-2 py-0.5 rounded text-xs font-medium bg-green-50 text-green-700">Disponible</span>}
@@ -260,6 +270,8 @@ function PlanillasTab({ qc, onCreated }: { qc: ReturnType<typeof useQueryClient>
             <div className="text-sm text-gray-600">
               {seleccionadas.size} planilla(s) seleccionada(s) · Local: {totalLocal} · Nacional: {totalNacional}
               {" · "}Total: <span className="font-semibold text-gray-900">${fmt.format(totalValor)}</span>
+              {" · "}Pendientes:{" "}
+              <span className={totalPendientes > 0 ? "font-semibold text-amber-700" : "text-gray-900"}>{totalPendientes}</span>
             </div>
             <button
               disabled={seleccionadas.size === 0}
@@ -278,6 +290,7 @@ function PlanillasTab({ qc, onCreated }: { qc: ReturnType<typeof useQueryClient>
           desde={desde}
           hasta={hasta}
           planillas={Array.from(seleccionadas)}
+          conPendientes={conPendientes}
           totalValor={totalValor}
           saving={crear.isPending}
           error={crear.isError ? (crear.error as any)?.response?.data?.detail ?? "Error al crear la prefactura" : null}
@@ -298,15 +311,19 @@ function PlanillasTab({ qc, onCreated }: { qc: ReturnType<typeof useQueryClient>
 }
 
 function ConfirmarPrefacturaModal({
-  codMensajero, planillas, totalValor, saving, error, onClose, onConfirm,
+  codMensajero, planillas, conPendientes, totalValor, saving, error, onClose, onConfirm,
 }: {
-  codMensajero: string; desde: string; hasta: string; planillas: string[]; totalValor: number;
+  codMensajero: string; desde: string; hasta: string; planillas: string[];
+  conPendientes: { planilla: string; pendientes: number }[]; totalValor: number;
   saving: boolean; error: string | null; onClose: () => void;
   onConfirm: (notas: string, montoAjustado: number | null, notasAjuste: string | null) => void;
 }) {
   const [notas, setNotas] = useState("");
   const [montoPagar, setMontoPagar] = useState(String(totalValor));
   const [notasAjuste, setNotasAjuste] = useState("");
+  // Con planillas que no están en cero hay que confirmar explícitamente antes de facturar
+  const [aceptaPendientes, setAceptaPendientes] = useState(false);
+  const hayPendientes = conPendientes.length > 0;
 
   const montoNum = montoPagar === "" ? totalValor : +montoPagar;
   const ajustado = montoNum !== totalValor;
@@ -329,6 +346,25 @@ function ConfirmarPrefacturaModal({
         </div>
         <div className="px-6 py-4 space-y-4">
           {error && <p className="text-sm text-red-600">{error}</p>}
+          {hayPendientes && (
+            <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-3 text-sm text-amber-800">
+              <p className="flex items-start gap-2 font-medium">
+                <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+                <span>
+                  ¿Está seguro de facturar?{" "}
+                  {conPendientes.length === 1
+                    ? <>La planilla <b>{conPendientes[0].planilla}</b> no está en cero ({conPendientes[0].pendientes} pendiente(s)).</>
+                    : <>Las planillas {conPendientes.map((p, i) => (
+                        <span key={p.planilla}>{i > 0 && ", "}<b>{p.planilla}</b> ({p.pendientes})</span>
+                      ))} no están en cero.</>}
+                </span>
+              </p>
+              <label className="mt-2 flex items-center gap-2 text-xs">
+                <input type="checkbox" checked={aceptaPendientes} onChange={(e) => setAceptaPendientes(e.target.checked)} />
+                Sí, facturar aunque tenga pendientes
+              </label>
+            </div>
+          )}
           <div>
             <label className="block text-xs font-medium text-gray-700 mb-1">Monto a pagar</label>
             <input type="number" min={0} value={montoPagar}
@@ -353,7 +389,7 @@ function ConfirmarPrefacturaModal({
           </div>
           <div className="flex justify-end gap-3 pt-2">
             <button type="button" onClick={onClose} className="px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 rounded-lg">Cancelar</button>
-            <button type="button" disabled={saving} onClick={handleConfirm}
+            <button type="button" disabled={saving || (hayPendientes && !aceptaPendientes)} onClick={handleConfirm}
               className="px-4 py-2 text-sm bg-primary hover:bg-primary-hover text-white rounded-lg disabled:opacity-60">
               {saving ? "Guardando..." : "Generar prefactura"}
             </button>

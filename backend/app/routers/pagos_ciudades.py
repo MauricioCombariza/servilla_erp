@@ -18,6 +18,7 @@ from app.schemas.pagos_ciudades import (
     PrefacturaCourierRead,
     RegistrarFacturaRequest,
 )
+from app.services import pendientes_guias
 
 router = APIRouter(prefix="/api/pagos-ciudades", tags=["pagos-ciudades"])
 _auth = Depends(require_page("pagos_ciudades"))
@@ -146,12 +147,15 @@ async def planillas_disponibles(
             {"cod_mensajero": cod_mensajero, "planillas": list(planillas_en_rango)},
         )
     ).mappings().all()
-    incluidas = await _planillas_ya_incluidas(db, [r["planilla"] for r in rows])
+    nombres = [r["planilla"] for r in rows]
+    incluidas = await _planillas_ya_incluidas(db, nombres)
+    abiertas = await pendientes_guias.abiertas_por_planilla(await db.connection(), cod_mensajero, nombres)
     return [
         PlanillaCalculada(
             **r,
             ya_incluida=r["planilla"] in incluidas,
             prefactura_id=incluidas.get(r["planilla"]),
+            pendientes=abiertas.get(r["planilla"], 0),
         )
         for r in rows
     ]
