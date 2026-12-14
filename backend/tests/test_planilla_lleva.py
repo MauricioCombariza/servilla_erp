@@ -217,3 +217,52 @@ async def test_puente_automatico_al_sco(cajonera, client):
     await _sql("""INSERT INTO puente.latido (clave, valor, visto_en, leido_en)
                   VALUES ('aplicador_lleva', '20261210 12:00:00', now(), now())""")
     assert (await client.get(f"{base}/aplicador", headers=h)).json()["activo"] is True
+
+
+async def _etl_9901(minutos: int):
+    """operacion._etl de la tabla de prueba: visto_hasta = now() + minutos."""
+    await _sql("""INSERT INTO operacion._etl (tabla, ultima_corrida, visto_hasta)
+                  VALUES ('guia9901', now(), now() + make_interval(mins => :m))
+                  ON CONFLICT (tabla) DO UPDATE SET visto_hasta = EXCLUDED.visto_hasta""", m=minutos)
+
+
+@pytest.mark.skipif(settings.environment != "test", reason="borra tablas: solo en bases de prueba")
+async def test_envio_aplicado_sigue_excluido_hasta_el_etl(cajonera, client):
+    """Envío #7 del 2026-12-11: tomó 179 guías que el #5 acababa de aplicar, porque
+    operacion.guias las seguía mostrando en j/i hasta la siguiente corrida del ETL."""
+    await _sql("DELETE FROM operacion._etl WHERE tabla = 'guia9901'")
+    login = await client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
+    h = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    base = "/api/gestiones/planillas/lleva"
+    try:
+        r = await client.post(f"{base}/envios", headers=h, json={"cod_men": "0123", "sectores": ["12"]})
+        assert r.status_code == 201, r.text
+        env = r.json()["id"]
+        # En cola: la vista previa ya no las cuenta (antes solo las excluía el envío)
+        assert (await _vp(["12"])).total_guias == 0
+
+        # El SCO lo aplica, pero el ETL corrió antes del resultado: siguen fuera
+        await _sql("INSERT INTO puente.lleva_resultado (id, linea) VALUES (:i, 'OK|412345|3|0|Planilla aplicada')",
+                   i=env)
+        await _etl_9901(-1)
+        assert (await _vp(["12"])).total_guias == 0
+        r = await client.post(f"{base}/envios", headers=h, json={"cod_men": "0456", "sectores": ["12"]})
+        assert r.status_code == 422
+        # Dentro del margen de 2 min (relojes distintos) tampoco se liberan
+        await _etl_9901(1)
+        assert (await _vp(["12"])).total_guias == 0
+
+        # Un RECHAZADO no escribió en el SCO: sus guías se liberan apenas llega
+        await _etl_9901(-1)
+        r = await client.post(f"{base}/envios", headers=h, json={"cod_men": "0789", "sectores": ["20"]})
+        assert r.status_code == 201, r.text
+        assert (await _vp(["20"])).total_guias == 0
+        await _sql("INSERT INTO puente.lleva_resultado (id, linea) VALUES (:i, 'RECHAZADO|0|0|0|Sin guias')",
+                   i=r.json()["id"])
+        assert (await _vp(["20"])).total_guias == 1
+
+        # Cuando el ETL ya cargó cambios vistos después del resultado, operacion.guias manda
+        await _etl_9901(3)
+        assert (await _vp(["12"])).total_guias == 3
+    finally:
+        await _sql("DELETE FROM operacion._etl WHERE tabla = 'guia9901'")

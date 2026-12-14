@@ -90,12 +90,34 @@ _SQL_HOMOLOGOS = text("""
      WHERE NOT _borrado AND left(btrim(sec_hom), 3) = ANY(:s) AND btrim(cod_sec) <> ''
 """)
 
-_SQL_GUIAS = text("""
-    SELECT btrim(cod_sec) AS cod_sec, btrim(orden) AS orden, count(*) AS n
-      FROM operacion.guias
-     WHERE btrim(retorno) = 'j' AND btrim(ret_esc) = 'i'
-       AND btrim(cod_sec) LIKE ANY(:patrones)
-       AND (cardinality(CAST(:ordenes AS text[])) = 0 OR btrim(orden) = ANY(:ordenes))
+# Guías que ya van en otro envío y que operacion.guias todavía puede mostrar en cajonera:
+# - el envío no tiene resultado (va en cola o espera al aplicador del SCO), o
+# - tiene resultado (OK o ERROR: el SCO escribió), pero el ETL todavía no ha cargado cambios
+#   del replicador vistos después de ese resultado. Sin esto, en los ~10 min entre el resultado
+#   y el ETL las guías aplicadas seguían en j/i y otro envío las volvía a tomar (envío #7 del
+#   2026-12-11: 179 de 511 guías omitidas en el SCO porque ya estaban en la planilla 111722).
+# `_visto_en` lleva el reloj del PC del replicador y `leido_en` el de Postgres: 2 min de margen.
+# Un RECHAZADO no escribió nada en el SCO: sus guías se liberan apenas llega.
+_EN_OTRO_ENVIO = """
+       EXISTS (
+           SELECT 1 FROM operacion.lleva_envio_guias eg
+             JOIN operacion.lleva_envios e ON e.id = eg.envio_id AND e.anulado_en IS NULL
+             LEFT JOIN puente.lleva_resultado r ON r.id = e.id
+            WHERE eg.serial = btrim(g.serial)
+              AND (r.id IS NULL
+                   OR (r.linea NOT LIKE 'RECHAZ%'
+                       AND r.leido_en + interval '2 minutes' >= coalesce(
+                           (SELECT x.visto_hasta FROM operacion._etl x WHERE x.tabla = g.tabla_legacy),
+                           '-infinity'))))
+"""
+
+_SQL_GUIAS = text(f"""
+    SELECT btrim(g.cod_sec) AS cod_sec, btrim(g.orden) AS orden, count(*) AS n
+      FROM operacion.guias g
+     WHERE btrim(g.retorno) = 'j' AND btrim(g.ret_esc) = 'i'
+       AND btrim(g.cod_sec) LIKE ANY(:patrones)
+       AND (cardinality(CAST(:ordenes AS text[])) = 0 OR btrim(g.orden) = ANY(:ordenes))
+       AND NOT {_EN_OTRO_ENVIO}
      GROUP BY 1, 2
 """)
 
@@ -372,7 +394,7 @@ class EnvioYaEnSco(Exception):
     """El envío ya se subió al SCO: no se puede anular desde el ERP."""
 
 
-_SQL_GUIAS_ENVIO = text("""
+_SQL_GUIAS_ENVIO = text(f"""
     SELECT DISTINCT ON (btrim(g.serial)) btrim(g.serial) AS serial,
            substr(g.tabla_legacy, 5) AS periodo, btrim(g.cod_sec) AS cod_sec, btrim(g.orden) AS orden
       FROM operacion.guias g
@@ -380,12 +402,8 @@ _SQL_GUIAS_ENVIO = text("""
        AND g.tabla_legacy LIKE 'guia%' AND btrim(g.serial) <> ''
        AND btrim(g.cod_sec) = ANY(:secs)
        AND (cardinality(CAST(:ordenes AS text[])) = 0 OR btrim(g.orden) = ANY(:ordenes))
-       -- ni las que ya van en otro envío que todavía no tiene resultado
-       AND NOT EXISTS (
-           SELECT 1 FROM operacion.lleva_envio_guias eg
-             JOIN operacion.lleva_envios e ON e.id = eg.envio_id AND e.anulado_en IS NULL
-            WHERE eg.serial = btrim(g.serial)
-              AND NOT EXISTS (SELECT 1 FROM puente.lleva_resultado r WHERE r.id = e.id))
+       -- ni las que ya van en otro envío (ver _EN_OTRO_ENVIO)
+       AND NOT {_EN_OTRO_ENVIO}
      ORDER BY btrim(g.serial), g.tabla_legacy DESC
 """)
 
