@@ -201,3 +201,22 @@ async def test_endpoint_rechaza_si_la_fuente_es_csv(client):
     finally:
         settings.gestion_fuente = antes
     assert r.status_code == 409
+
+
+def test_corregir_devolucion_sin_texto_de_motivo_toma_el_asignado():
+    """Devolución inicial (*DEV_ n) escaneada como devuelta con retorno i: cod_mot 97 y motivo
+    vacío. El estado quedaba vacío en la consulta de órdenes (2026-12-14)."""
+    filas = [
+        _fila(serial="1", cod_sec="*DEV_ 2", retorno="i", ret_esc="D", motivo=""),
+        _fila(serial="2", cod_sec="*DEV_21", retorno="i", ret_esc="D", motivo=None),
+        _fila(serial="3", cod_sec="012A", retorno="D", ret_esc="i", motivo="  "),
+        _fila(serial="4", cod_sec="*DEV_ 99", retorno="i", ret_esc="D", motivo=""),
+        _fila(serial="5", cod_sec="*DEV_ 5", retorno="D", ret_esc="D", motivo="Direccion Incompleta"),
+    ]
+    for f, cod in zip(filas, ["97", "97", "05", "97", "5"]):
+        f["cod_mot"] = cod
+    out = _t(filas, corregir=True)
+    assert list(out["estado"]) == [
+        "Direccion Errad", "Inconsistente", "Dir Incompleta", "Devolución", "Direccion Incompleta"]
+    # Sin corregir se deja como updateDashboard.py (paridad de la carga)
+    assert _t(filas)["estado"].isna().tolist()[:2] == [True, True]

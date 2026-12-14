@@ -61,6 +61,8 @@ MAPEO_DEV = {
     "*DEV_36": "Zona Alto Riesg",
     "*DEV_48": "No Cubrimiento",
 }
+# El mismo motivo por su número (cod_mot), para las devoluciones sin texto de motivo.
+MOTIVO_POR_CODIGO = {k.removeprefix("*DEV_"): v for k, v in MAPEO_DEV.items()}
 _NACIONALES = (300, 591, 730)
 
 # Columnas que deja dashboard.csv y que lee el Flujo 3 (ordenes_service._COLUMNAS_UTILES).
@@ -91,6 +93,14 @@ _SQL_COURIER_EXTERNO = text(
 
 def _norm_cod_sec(v: object) -> str:
     return "".join(str(v).split()).upper() if isinstance(v, str) else ""
+
+
+def _norm_cod_mot(v: object) -> str:
+    """'05', ' 5', 5 o 5.0 → '5'; lo que no es número → ''."""
+    try:
+        return str(int(float(str(v).strip())))
+    except (TypeError, ValueError):
+        return ""
 
 
 def transformar_dashboard(
@@ -150,6 +160,15 @@ def columnas_derivadas(df: pd.DataFrame, courier_externo: set[int], *, corregir:
         sin_estado = df["estado"] == "0"
         mapeado = df.loc[sin_estado, "cod_sec"].map(_norm_cod_sec).map(MAPEO_DEV)
         df.loc[sin_estado, "estado"] = mapeado.fillna("0")
+        # Devoluciones sin texto de motivo: una devolución inicial (*DEV_ n) escaneada como
+        # devuelta (ret_esc D) con retorno i trae cod_mot 97 y motivo vacío, y el estado
+        # quedaba vacío. Toman el motivo de su *DEV_ n; si no, el de cod_mot; si no, "Devolución".
+        sin_motivo = df["estado"].map(lambda v: v.strip() if isinstance(v, str) else "") == ""
+        if sin_motivo.any():
+            por_dev = df.loc[sin_motivo, "cod_sec"].map(_norm_cod_sec).map(MAPEO_DEV)
+            cod_mot = df["cod_mot"] if "cod_mot" in df else pd.Series("", index=df.index)
+            por_cod = cod_mot[sin_motivo].map(_norm_cod_mot).map(MOTIVO_POR_CODIGO)
+            df.loc[sin_motivo, "estado"] = por_dev.fillna(por_cod).fillna("Devolución")
     return df
 
 
