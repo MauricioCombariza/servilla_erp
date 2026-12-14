@@ -56,7 +56,7 @@ async def preparar(limpio, monkeypatch):  # noqa: F811
 
 
 async def test_filas_de_la_orden_como_histo():
-    await guia("8853000001", tabla="guia8853")
+    await guia("8853000001", tabla="guia8853", dpto1="NORTE DE SANTANDER")
     await guia("8853000002", tabla="guia8853", orden=" 125001", retorno="l", ret_esc="E", motivo="Lleva Mensajero",
                cod_sec="012A", f_emi=None, courrier=None)
     await guia("8853000003", tabla="guia8853", orden="125002")  # otra orden
@@ -68,6 +68,8 @@ async def test_filas_de_la_orden_como_histo():
     assert (f["identdes"], f["nombred"], f["dir_pred"], f["courrier"]) == (
         "79123456", "NOMBRE PRUEBA", "CL 1 2 3", "SERVILLA")
     assert f["f_emi"] == "2026.12.01"  # como en histo
+    assert f["dpto1"] == "NORTE DE SANTAN"  # histo lo corta a 15
+    assert filas[1]["dpto1"] == "CUNDINAMARCA"
     assert (filas[1]["f_emi"], filas[1]["courrier"]) == (None, None)
 
 
