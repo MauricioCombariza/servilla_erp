@@ -4,9 +4,13 @@ import logging
 import re
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import require_page
+from app.auth.sesiones import ip_de
+from app.config import settings
+from app.database import get_db
 from app.schemas.generar_dat import (
     DatOrdenCompleta,
     FormatoServillaResult,
@@ -17,6 +21,7 @@ from app.schemas.generar_dat import (
     SerialError,
     SerialPorRevisar,
 )
+from app.services import cifrado_s6, generar_dat_guias, guias_consulta
 from app.services.bases_web import fetch_histo_orden
 from app.services.excel_utils import XLSX_MEDIA_TYPE
 from app.services.formato_servilla_service import generar_formato_servilla
@@ -31,7 +36,10 @@ from app.services.generar_dat_service import (
 )
 from app.services.informe_global_service import TIPOS as TIPOS_INFORME_GLOBAL
 from app.services.informe_global_service import ItemInforme, generar_informe_global
-from app.services.orden_completa_service import construir_excel_por_revisar, generar_dats_orden_completa
+from app.services.orden_completa_service import (
+    construir_excel_por_revisar,
+    generar_dats_orden_completa,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -50,12 +58,29 @@ def _validar_orden(orden: str) -> str:
     return orden
 
 
-async def _consultar_orden(orden: str) -> list[dict]:
+async def _consultar_orden(orden: str, db: AsyncSession, request: Request, usuario: dict) -> list[dict]:
+    """Filas de la orden: de bases_web.histo o, con GENERAR_DAT_FUENTE=guias, de operacion.guias
+    (paso 7). Con guias se descifran cédula y nombre de esa orden y la consulta queda en
+    audit.accesos (S4) en la misma transacción: si no se puede registrar, no se devuelve nada."""
+    if settings.generar_dat_fuente == "bases_web":
+        try:
+            return await fetch_histo_orden(orden)
+        except Exception as exc:
+            logger.error("Error consultando la orden %s en bases_web.histo: %s", orden, exc)
+            raise HTTPException(status_code=502, detail="No se pudo consultar bases_web")
     try:
-        return await fetch_histo_orden(orden)
-    except Exception as exc:
-        logger.error("Error consultando la orden %s en bases_web.histo: %s", orden, exc)
-        raise HTTPException(status_code=502, detail="No se pudo consultar bases_web")
+        llaves = cifrado_s6.cargar()
+    except cifrado_s6.SinLlaves:
+        raise HTTPException(status_code=503, detail="Generar DAT no está disponible (faltan las llaves)")
+    c = await db.connection()
+    filas = await generar_dat_guias.filas_orden(c, llaves, orden)
+    await guias_consulta.registrar_acceso(
+        c, usuario=usuario, ip=ip_de(request), equipo=request.headers.get("user-agent"),
+        recurso=generar_dat_guias.RECURSO, modo="orden", termino=orden,
+        seriales=sorted({str(f["serial"]).strip() for f in filas if f.get("serial")}),
+    )
+    await db.commit()
+    return filas
 
 
 def _normalizar_fecha(fecha: str) -> str:
@@ -100,11 +125,13 @@ async def descargar_formato(_=_auth):
 
 @router.post("/formato-servilla", response_model=FormatoServillaResult)
 async def formato_servilla(
+    request: Request,
     orden: str = Form(...),
-    _=_auth,
+    usuario: dict = _auth,
+    db: AsyncSession = Depends(get_db),
 ):
     orden = _validar_orden(orden)
-    filas_histo = await _consultar_orden(orden)
+    filas_histo = await _consultar_orden(orden, db, request, usuario)
     try:
         resultado = generar_formato_servilla(orden, filas_histo)
     except ValueError as e:
@@ -122,12 +149,14 @@ async def formato_servilla(
 
 @router.post("", response_model=GenerarDatResult)
 async def generar(
+    request: Request,
     orden: str = Form(...),
     fecha_ini: str = Form(...),
     tipo: str = Form("centralizado"),
     informe: str = Form(INFORME_DEFAULT),
     files: list[UploadFile] = File(...),
-    _=_auth,
+    usuario: dict = _auth,
+    db: AsyncSession = Depends(get_db),
 ):
     orden = _validar_orden(orden)
     fecha = _normalizar_fecha(fecha_ini)
@@ -143,7 +172,7 @@ async def generar(
 
     archivos = [await _leer_xlsx(f) for f in files]
 
-    filas_histo = await _consultar_orden(orden)
+    filas_histo = await _consultar_orden(orden, db, request, usuario)
 
     try:
         resultado = generar_dat(orden, fecha, archivos, filas_histo, tipo, informe)
@@ -219,9 +248,11 @@ async def orden_completa(
 
 @router.post("/informe-global", response_model=InformeGlobalResult)
 async def informe_global(
+    request: Request,
     items: str = Form(..., description='JSON: [{"orden", "nombre", "tipo"}], en el orden de files'),
     files: list[UploadFile] = File(...),
-    _=_auth,
+    usuario: dict = _auth,
+    db: AsyncSession = Depends(get_db),
 ):
     try:
         meta = json.loads(items)
@@ -256,7 +287,8 @@ async def informe_global(
             )
         lista.append(ItemInforme(nombre_archivo, contenido, orden, nombre, tipo))
 
-    histo_por_orden = {o: await _consultar_orden(o) for o in dict.fromkeys(it.orden for it in lista)}
+    histo_por_orden = {o: await _consultar_orden(o, db, request, usuario)
+                       for o in dict.fromkeys(it.orden for it in lista)}
 
     try:
         resultado = generar_informe_global(lista, histo_por_orden)

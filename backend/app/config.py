@@ -124,6 +124,11 @@ class Settings(BaseSettings):
     # filtro de texto deja pasar y el ffill del script mete en la ventana, y filas sin serial.
     # Para volver al CSV: GESTION_FUENTE=csv en infra/.env.
     gestion_fuente: str = "guias"
+    # Generar DAT BCS (paso 7, consumidor 6): "bases_web" lee las filas de la orden de bases_web.histo;
+    # "guias" las lee de operacion.guias (generar_dat_guias.py), descifra cédula y nombre de esa orden
+    # y lo registra en audit.accesos (S4, recurso generar_dat). Sigue en "bases_web" hasta que
+    # scripts/comparar_generar_dat.py cuadre con órdenes reales; después: GENERAR_DAT_FUENTE=guias.
+    generar_dat_fuente: str = "bases_web"
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
