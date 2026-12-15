@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strings"
 	"time"
 
 	"servilla/replicador/internal/destino"
@@ -31,6 +32,9 @@ type Puente struct {
 	Recurso  string `json:"recurso"`  // recurso lógico de fuente.recursos (p. ej. "erp_lleva")
 	Segundos int    `json:"segundos"` // cada cuánto; 0 = 30
 	Esquema  string `json:"esquema"`  // "" = puente
+	// Archivo con la llave de las órdenes nuevas (la misma del backend). "" = solo planillas.
+	LlaveOrdenesArchivo string `json:"llave_ordenes_archivo"`
+	LlaveOrdenes        string `json:"-"`
 }
 
 type Fuente struct {
@@ -102,6 +106,15 @@ func Leer(ruta string) (Config, error) {
 		}
 		if c.Puente.Segundos <= 0 {
 			c.Puente.Segundos = 30
+		}
+		if ruta := c.Puente.LlaveOrdenesArchivo; ruta != "" {
+			b, err := os.ReadFile(ruta)
+			if err != nil {
+				return Config{}, fmt.Errorf("puente: llave de las órdenes: %w", err)
+			}
+			if c.Puente.LlaveOrdenes = strings.TrimSpace(string(b)); len(c.Puente.LlaveOrdenes) < 32 {
+				return Config{}, errors.New("puente: la llave de las órdenes debe tener al menos 32 caracteres")
+			}
 		}
 	}
 	if len(c.Archivos) == 0 {
