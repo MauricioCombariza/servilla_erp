@@ -124,6 +124,10 @@ class Settings(BaseSettings):
     # filtro de texto deja pasar y el ffill del script mete en la ventana, y filas sin serial.
     # Para volver al CSV: GESTION_FUENTE=csv en infra/.env.
     gestion_fuente: str = "guias"
+    # Además de la corrida diaria, después de cada corrida del ETL pasa a seriales_gestion las guías
+    # que cambiaron (gestion_guias.actualizar_cambiadas), para que /planillas vea el mismo día lo que
+    # se escanea en el SCO. Solo con GESTION_FUENTE=guias. Para apagarlo: GESTION_INCREMENTAL=false.
+    gestion_incremental: bool = True
     # Generar DAT BCS (paso 7, consumidor 6): "bases_web" lee las filas de la orden de bases_web.histo;
     # "guias" las lee de operacion.guias (generar_dat_guias.py), descifra cédula y nombre de esa orden
     # y lo registra en audit.accesos (S4, recurso generar_dat). Sigue en "bases_web" hasta que

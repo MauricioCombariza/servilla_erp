@@ -83,6 +83,23 @@ class PlanillaResumen(BaseModel):
     precio_nacional_mensajero: float | None = None
 
 
+class PlanillaSco(BaseModel):
+    """Lo que tiene el SCO de una planilla y qué parte ya está en la gestión del ERP."""
+    planilla: str
+    guias: int
+    entregas: int
+    devoluciones: int
+    pendientes: int
+    en_gestion: int               # ya están en el ERP con esta planilla
+    otra_planilla: int            # están en el ERP con otra planilla
+    sin_cliente: int              # el cliente no existe ni está mapeado en el ERP
+    clientes_sin_mapear: list[str]
+    courier_excluido: int         # Lecta/Prindel: la carga no las toma
+    fuera_de_fecha: int           # anteriores a la ventana de la carga
+    en_espera: int                # entran en la próxima actualización
+    dato_sco: datetime | None     # última lectura buena del SCO
+
+
 class CambiarMensajeroRequest(BaseModel):
     cod_men: str
     mensajero_id: int | None = None

@@ -220,3 +220,99 @@ def test_corregir_devolucion_sin_texto_de_motivo_toma_el_asignado():
         "Direccion Errad", "Inconsistente", "Dir Incompleta", "Devolución", "Direccion Incompleta"]
     # Sin corregir se deja como updateDashboard.py (paridad de la carga)
     assert _t(filas)["estado"].isna().tolist()[:2] == [True, True]
+
+
+# ── Incremental: lo que cambió en operacion.guias pasa a la gestión durante el día ──────────────
+from app.services.etl_guias import Resultado  # noqa: E402
+
+_solo_test = pytest.mark.skipif(settings.environment != "test", reason="borra tablas: solo en bases de prueba")
+
+
+async def _gestion() -> dict[str, tuple]:
+    return {f[0]: tuple(f[1:]) for f in (await _sql_db(
+        "SELECT serial, planilla, tipo_gestion, estado FROM seriales_gestion WHERE serial LIKE 'GG%'")).all()}
+
+
+@pytest.fixture
+def incremental(monkeypatch):
+    monkeypatch.setattr(settings, "gestion_fuente", "guias")
+    monkeypatch.setattr(settings, "gestion_incremental", True)
+    monkeypatch.setattr(gestion_guias, "_marca", None)
+    monkeypatch.setattr(gestion_guias, "_pendiente", True)
+
+
+@_solo_test
+async def test_incremental_pasa_lo_cambiado_sin_tocar_lo_protegido_ni_ordenes(guias_y_maestros, incremental):
+    async with AsyncSessionLocal() as db:
+        await gestion_guias.actualizar_desde_guias(db, dias=60)
+    total = "SELECT cantidad_total, valor_total FROM ordenes WHERE numero_orden = '125001'"
+    antes = (await _sql_db(total)).one()
+    assert antes[0] == 4
+    await gestion_guias.despues_del_etl(Resultado(completa=False))  # arranque: deja la marca puesta
+
+    await _sql_db("UPDATE seriales_gestion SET estado = 'liquidado' WHERE serial = 'GG03'")
+    await _sql_db("UPDATE seriales_gestion SET editado_manualmente = TRUE WHERE serial = 'GG04'")
+    # Se escanean tres en la planilla 401620; el ETL deja `actualizado` nuevo
+    await _sql_db("""UPDATE operacion.guias SET lot_esc = '401620', ret_esc = 'D', motivo = 'Traslado',
+                            actualizado = clock_timestamp() WHERE serial IN ('GG01', 'GG03', 'GG04')""")
+    await gestion_guias.despues_del_etl(Resultado(completa=False, escritas=3))
+
+    g = await _gestion()
+    assert g["GG01"] == ("401620", "Devolucion", "pendiente")
+    assert g["GG03"] == ("500200", "Devolucion", "liquidado")
+    assert g["GG04"][0] == "500200"
+    assert (await _sql_db(total)).one() == antes  # un lote parcial no cambia los totales de la orden
+
+
+@_solo_test
+async def test_incremental_inserta_nuevas_y_deja_las_de_f_emi_invalida(guias_y_maestros, incremental):
+    await _sql_db("UPDATE operacion.guias SET f_emi = NULL WHERE serial = 'GG01'")
+    await _sql_db("UPDATE operacion.guias SET f_emi = '2201-08-12' WHERE serial = 'GG03'")
+    await gestion_guias.despues_del_etl(Resultado(completa=False, escritas=6))
+    assert set(await _gestion()) == {"GG02", "GG04"}
+
+
+@_solo_test
+async def test_incremental_si_falla_no_avanza_la_marca(guias_y_maestros, incremental, monkeypatch):
+    bueno = ordenes_service._SERIAL_UPSERT
+    monkeypatch.setattr(ordenes_service, "_SERIAL_UPSERT", text("INSERT INTO no_existe VALUES (:serial)"))
+    with pytest.raises(RuntimeError):
+        await gestion_guias.despues_del_etl(Resultado(completa=False, escritas=6))
+    assert gestion_guias._marca is None and gestion_guias._pendiente
+    monkeypatch.setattr(ordenes_service, "_SERIAL_UPSERT", bueno)
+    await gestion_guias.despues_del_etl(Resultado(completa=False))  # sin cambios nuevos: reintenta
+    assert len(await _gestion()) == 4 and not gestion_guias._pendiente
+
+
+@_solo_test
+@pytest.mark.parametrize("bandera,valor", [("gestion_fuente", "csv"), ("gestion_incremental", False)])
+async def test_incremental_apagada_no_escribe(guias_y_maestros, incremental, monkeypatch, bandera, valor):
+    monkeypatch.setattr(settings, bandera, valor)
+    await gestion_guias.despues_del_etl(Resultado(completa=False, escritas=6))
+    assert await _gestion() == {}
+
+
+@_solo_test
+async def test_planilla_sco_dice_que_falta_y_por_que(guias_y_maestros, client):
+    r = await client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
+    h = {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+    async def sco(p):
+        r = await client.get(f"/api/gestiones/planillas/{p}/sco", headers=h)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    await _sql_db("UPDATE operacion.guias SET no_entidad = 'NADIE GG' WHERE serial = 'GG04'")
+    d = await sco("500200")  # nada en la gestión todavía
+    assert (d["guias"], d["entregas"], d["devoluciones"], d["pendientes"]) == (6, 3, 2, 1)
+    assert (d["en_gestion"], d["en_espera"], d["courier_excluido"], d["sin_cliente"], d["fuera_de_fecha"]) \
+        == (0, 3, 1, 1, 1)
+    assert d["clientes_sin_mapear"] == ["NADIE GG"]
+
+    async with AsyncSessionLocal() as db:
+        await gestion_guias.actualizar_desde_guias(db, dias=60)
+    d = await sco("500200")
+    # GG02 es de courier externo: en el ERP queda con la planilla-lleva 400100
+    assert (d["en_gestion"], d["otra_planilla"], d["en_espera"]) == (2, 1, 0)
+    assert (await sco("400100"))["en_gestion"] == 1
+    assert (await sco("999999"))["guias"] == 0

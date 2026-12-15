@@ -822,11 +822,17 @@ async def procesar_csv(
 async def procesar_chunks(
     chunks: Iterator[pd.DataFrame],
     db: AsyncSession,
+    *,
+    con_ordenes: bool = True,
 ) -> CargaMasivaResult:
     """Flujos 1-3 sobre DataFrames ya leídos (columnas en texto, como las deja read_csv).
 
     La usan procesar_csv (archivo subido) y gestion_guias (Flujo 3 armado desde
     operacion.guias en vez de dashboard.csv): misma lógica, mismos filtros y mismo upsert.
+
+    con_ordenes=False no toca `ordenes`: _upsert_ordenes reemplaza cantidad_total y valor_total
+    por lo que trae la carga, así que un lote parcial (gestion_guias.actualizar_cambiadas)
+    dejaría los totales de la orden en unas pocas guías.
     """
     errores: list[str] = []
     total_filas = 0
@@ -1042,11 +1048,13 @@ async def procesar_chunks(
 
     # ── Ordenes: un solo upsert al final con el acumulado (agrupado por orden,
     # fecha, cliente, tipo porque el precio depende del tipo de servicio) ─────
-    ordenes_nuevas, ordenes_actualizadas, errores_ordenes = await _upsert_ordenes(
-        db, ordenes_acum, clientes_by_name, precios_cli
-    )
-    errores.extend(errores_ordenes)
-    await db.commit()
+    ordenes_nuevas = ordenes_actualizadas = 0
+    if con_ordenes:
+        ordenes_nuevas, ordenes_actualizadas, errores_ordenes = await _upsert_ordenes(
+            db, ordenes_acum, clientes_by_name, precios_cli
+        )
+        errores.extend(errores_ordenes)
+        await db.commit()
 
     # ── Errores agregados ─────────────────────────────────────────────────────
     # Se reportan por causa y no por fila: un dashboard con cientos de miles de

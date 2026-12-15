@@ -81,6 +81,23 @@ export interface PrecioCiudadesResult {
   sin_ciudad: number;
 }
 
+/** Lo que tiene el SCO de una planilla y qué parte ya está en la gestión del ERP. */
+export interface PlanillaSco {
+  planilla: string;
+  guias: number;
+  entregas: number;
+  devoluciones: number;
+  pendientes: number;
+  en_gestion: number;
+  otra_planilla: number;
+  sin_cliente: number;
+  clientes_sin_mapear: string[];
+  courier_excluido: number;
+  fuera_de_fecha: number;
+  en_espera: number;
+  dato_sco: string | null;
+}
+
 export interface EstadisticaOrden {
   orden: string;
   no_entidad: string | null;
@@ -196,6 +213,9 @@ export const gestionesApi = {
   aplicadorLleva: () => api.get<EstadoAplicador>("/gestiones/planillas/lleva/aplicador"),
 
   anularEnvioLleva: (id: number) => api.post(`/gestiones/planillas/lleva/envios/${id}/anular`),
+
+  planillaSco: (planilla: string) =>
+    api.get<PlanillaSco>(`/gestiones/planillas/${encodeURIComponent(planilla)}/sco`),
 
   estadisticasPlanilla: (planilla: string, cod_men?: string) =>
     api.get<EstadisticasPlanilla>(

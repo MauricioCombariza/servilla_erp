@@ -251,5 +251,37 @@ def test_cifradas_iguales_a_la_migracion_067():
 def test_espera_hasta_el_proximo_turno():
     from datetime import datetime
     assert etl_guias._espera(datetime(2026, 12, 2, 10, 3, 30, tzinfo=etl_guias.ZONA)) == 90
-    assert etl_guias._espera(datetime(2026, 12, 2, 10, 5, 0, tzinfo=etl_guias.ZONA)) == 600
-    assert etl_guias._espera(datetime(2026, 12, 2, 10, 59, 0, tzinfo=etl_guias.ZONA)) == 360
+    assert etl_guias._espera(datetime(2026, 12, 2, 10, 5, 0, tzinfo=etl_guias.ZONA)) == 120
+    assert etl_guias._espera(datetime(2026, 12, 2, 10, 58, 0, tzinfo=etl_guias.ZONA)) == 60
+
+
+def test_corrida_completa_una_vez_al_dia():
+    from datetime import datetime
+    tres = datetime(2026, 12, 2, 3, 7, tzinfo=etl_guias.ZONA)  # aunque la de 03:01 se haya perdido
+    assert etl_guias._toca_completa(tres, None)
+    assert etl_guias._toca_completa(tres, date(2026, 12, 1))
+    assert not etl_guias._toca_completa(tres, date(2026, 12, 2))
+    assert not etl_guias._toca_completa(tres.replace(hour=10), date(2026, 12, 1))
+
+
+async def test_ciclo_avisa_al_terminar_y_sigue_si_falla(monkeypatch):
+    import asyncio
+    corridas, avisos = [], []
+
+    async def sin_espera(_):
+        if len(corridas) >= 2:
+            raise asyncio.CancelledError
+
+    async def corrida(_engine, completa=False):
+        corridas.append(completa)
+        return etl_guias.Resultado(completa=completa, escritas=1)
+
+    async def falla(r):
+        avisos.append(r.escritas)
+        raise RuntimeError("falla de prueba")
+
+    monkeypatch.setattr(etl_guias.asyncio, "sleep", sin_espera)
+    monkeypatch.setattr(etl_guias, "correr", corrida)
+    with pytest.raises(asyncio.CancelledError):
+        await etl_guias.ciclo(None, al_terminar=falla)
+    assert len(corridas) == 2 and avisos == [1, 1]
