@@ -17,7 +17,7 @@ import {
   Rows3,
   LayoutList,
 } from "lucide-react";
-import { gestionesApi, type RecalcularResult, type BloquearRangoResult, type BulkPatchItem, type PrecioCourierResult, type CiudadGrupo, type PrecioCiudadesResult } from "@/api/gestiones";
+import { gestionesApi, type RecalcularResult, type BloquearRangoResult, type BulkPatchItem, type PrecioCourierResult, type CiudadGrupo, type PrecioCiudadesResult, type PlanillaSco } from "@/api/gestiones";
 import { personalApi } from "@/api/personal";
 import { EstadisticasPlanillaSection } from "./EstadisticasPlanillaSection";
 import { PlanillaLlevaSection } from "./PlanillaLlevaSection";
@@ -1295,18 +1295,60 @@ function MensajeroCombobox({
   );
 }
 
+// ── Lo que tiene el SCO de la planilla buscada ───────────────────────────────
+function ResumenSco({ sco }: { sco: PlanillaSco }) {
+  const faltan: string[] = [];
+  if (sco.en_espera > 0) faltan.push(`${sco.en_espera} entran en la próxima actualización`);
+  if (sco.otra_planilla > 0) faltan.push(`${sco.otra_planilla} están en el ERP con otra planilla`);
+  if (sco.sin_cliente > 0)
+    faltan.push(`${sco.sin_cliente} de clientes sin mapear (${sco.clientes_sin_mapear.join(", ")})`);
+  if (sco.courier_excluido > 0) faltan.push(`${sco.courier_excluido} de Lecta/Prindel, que no se cargan`);
+  if (sco.fuera_de_fecha > 0) faltan.push(`${sco.fuera_de_fecha} anteriores a la ventana de la carga`);
+  const hora = sco.dato_sco
+    ? new Date(sco.dato_sco).toLocaleString("es-CO", {
+        day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", timeZone: "America/Bogota",
+      })
+    : null;
+
+  return (
+    <div className="mb-3 text-xs">
+      <p className="text-gray-500">
+        SCO: {sco.guias.toLocaleString()} guías · {sco.entregas.toLocaleString()} entregas ·{" "}
+        {sco.devoluciones.toLocaleString()} devoluciones
+        {sco.pendientes > 0 && ` · ${sco.pendientes.toLocaleString()} pendientes`}
+        {hora && ` · leído ${hora}`}
+      </p>
+      {faltan.length > 0 && (
+        <p className="mt-1 text-amber-700 bg-amber-50 rounded-lg px-3 py-2">
+          En esta planilla del ERP hay {sco.en_gestion.toLocaleString()} de {sco.guias.toLocaleString()} guías:{" "}
+          {faltan.join(" · ")}.
+        </p>
+      )}
+    </div>
+  );
+}
+
 // ── Buscador de planilla individual ──────────────────────────────────────────
 function BuscarPlanillaSection() {
   const [input, setInput] = useState("");
   const [busqueda, setBusqueda] = useState("");
 
-  const { data, isFetching, isError } = useQuery({
+  // isLoading y no isFetching: el refresco de cada minuto no debe parpadear
+  const { data, isLoading, isError } = useQuery({
     queryKey: ["planilla-busqueda", busqueda],
     queryFn: () =>
       busqueda
         ? gestionesApi.planillasResumen({ planilla: busqueda }).then((r) => r.data)
         : Promise.resolve([]),
     enabled: !!busqueda,
+    refetchInterval: 60_000,
+  });
+
+  const { data: sco } = useQuery({
+    queryKey: ["planilla-sco", busqueda],
+    queryFn: () => gestionesApi.planillaSco(busqueda).then((r) => r.data),
+    enabled: !!busqueda,
+    refetchInterval: 60_000,
   });
 
   function handleSearch(e: React.FormEvent) {
@@ -1345,10 +1387,14 @@ function BuscarPlanillaSection() {
         )}
       </form>
 
-      {isFetching && <p className="text-sm text-gray-400">Buscando…</p>}
-      {!isFetching && isError && <p className="text-sm text-red-600">Error al buscar la planilla.</p>}
-      {!isFetching && busqueda && resultados.length === 0 && (
-        <p className="text-sm text-gray-400">No se encontró la planilla <span className="font-mono">{busqueda}</span>.</p>
+      {isLoading && <p className="text-sm text-gray-400">Buscando…</p>}
+      {busqueda && sco && sco.guias > 0 && <ResumenSco sco={sco} />}
+      {!isLoading && isError && <p className="text-sm text-red-600">Error al buscar la planilla.</p>}
+      {!isLoading && !isError && busqueda && resultados.length === 0 && (
+        <p className="text-sm text-gray-400">
+          {sco && sco.guias > 0 ? "Todavía no está en la gestión del ERP la planilla " : "No se encontró la planilla "}
+          <span className="font-mono">{busqueda}</span>.
+        </p>
       )}
 
       {resultados.length > 0 && (

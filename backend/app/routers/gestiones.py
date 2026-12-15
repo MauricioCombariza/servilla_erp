@@ -19,6 +19,7 @@ from app.schemas.gestiones import (
     MarcarRevisadaResult,
     PlanillaActionResult,
     PlanillaResumen,
+    PlanillaSco,
     PrecioCiudadesRequest,
     PrecioCiudadesResult,
     PrecioCourierRequest,
@@ -43,6 +44,7 @@ from app.services.planilla_lleva import (
     listar_envios,
     vista_previa,
 )
+from app.services.planillas_guias import resumen_sco
 from app.services.planillas_service import (
     bloquear_planilla,
     bloquear_por_rango,
@@ -241,6 +243,17 @@ async def get_estadisticas_planilla(
     if r is None:
         raise HTTPException(status_code=404, detail="No hay guías con esa planilla")
     return r
+
+
+@router.get("/planillas/{planilla}/sco", response_model=PlanillaSco)
+async def get_planilla_sco(
+    planilla: str = Path(...),
+    db: AsyncSession = Depends(get_db),
+    _=_auth,
+):
+    """Cuántas guías tiene la planilla en el SCO y por qué falta alguna en la gestión. Responde
+    con guias=0 si el SCO no la tiene. No trae datos personales."""
+    return await resumen_sco(db, planilla)
 
 
 @router.post("/planillas/{planilla}/fix-precios-cero", response_model=RecalcularResult)

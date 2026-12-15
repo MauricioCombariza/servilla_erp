@@ -34,6 +34,7 @@ import asyncio
 import logging
 import re
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -51,9 +52,9 @@ FECHAS_RETENCION = ("f_emi", "f_grab", "f_ret")
 RE_TABLA = re.compile(r"^guia[0-9]{4}$")
 CANDADO = "operacion.etl_guias"
 ZONA = ZoneInfo("America/Bogota")
-MINUTOS = 10
-DESFASE_MIN = 5  # corre a las hh:05, hh:15…: desfasado del ciclo del replicador
-HORA_COMPLETA = 3  # 03:05 hora de Bogotá: corrida completa diaria
+MINUTOS = 2  # si el replicador no tocó ninguna tabla desde la última corrida, no lee nada
+DESFASE_MIN = 5  # corre en los minutos impares (hh:01, hh:03…)
+HORA_COMPLETA = 3  # la primera corrida de las 3 a. m. (Bogotá) es la completa del día
 
 # Columnas de operacion.guias (igual que la migración 066) → tipo en Postgres
 NUCLEO = {
@@ -376,25 +377,40 @@ async def _aplicar(c: AsyncConnection, res: Resultado) -> None:
 
 
 def _espera(ahora: datetime) -> float:
-    """Segundos hasta el próximo minuto con resto DESFASE_MIN de MINUTOS (hh:05, hh:15…)."""
+    """Segundos hasta el próximo minuto con resto DESFASE_MIN de MINUTOS (hh:01, hh:03…)."""
     base = ahora.replace(second=0, microsecond=0)
     m = base.minute
     falta = (DESFASE_MIN - m) % MINUTOS or MINUTOS
     return (base + timedelta(minutes=falta) - ahora).total_seconds()
 
 
-async def ciclo(engine: AsyncEngine) -> None:
-    """Corre el ETL cada 10 min; a las 03:05 (Bogotá) hace la corrida completa del día."""
+def _toca_completa(ahora: datetime, ultima: date | None) -> bool:
+    """La primera corrida de la hora HORA_COMPLETA, una sola vez al día."""
+    return ahora.hour == HORA_COMPLETA and ultima != ahora.date()
+
+
+async def ciclo(
+    engine: AsyncEngine, al_terminar: Callable[[Resultado], Awaitable[None]] | None = None,
+) -> None:
+    """Corre el ETL cada 2 min; a las 3 a. m. (Bogotá) hace la corrida completa del día.
+
+    `al_terminar` se llama después de cada corrida buena (main.py le pasa la actualización de la
+    gestión de seriales). Si falla, queda en el log y el ETL sigue.
+    """
+    ultima_completa: date | None = None
     log.info("etl_guias: ciclo iniciado (cada %d min, desfase %d)", MINUTOS, DESFASE_MIN)
     while True:
         await asyncio.sleep(_espera(datetime.now(ZONA)))
         ahora = datetime.now(ZONA)
-        completa = ahora.hour == HORA_COMPLETA and ahora.minute < MINUTOS
+        completa = _toca_completa(ahora, ultima_completa)
         try:
             r = await correr(engine, completa=completa)
             if r.omitida:
                 log.info("etl_guias: otra corrida tiene el candado; se salta")
-            elif r.tablas:
+                continue
+            if completa:
+                ultima_completa = ahora.date()
+            if r.tablas:
                 log.info("etl_guias: %s", r)
         except asyncio.CancelledError:
             raise
@@ -402,3 +418,10 @@ async def ciclo(engine: AsyncEngine) -> None:
             log.error("etl_guias: no corre: %s (no se escribe nada en claro)", e)
         except Exception:
             log.exception("etl_guias: la corrida falló; se reintenta en la siguiente")
+        else:
+            if al_terminar is None:
+                continue
+            try:
+                await al_terminar(r)
+            except Exception:
+                log.exception("etl_guias: falló lo que sigue al ETL; se reintenta en la siguiente")

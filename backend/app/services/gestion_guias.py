@@ -23,7 +23,12 @@ cuántas guías cambiarían; corregirlo de verdad es una decisión aparte.
 
 GESTION_FUENTE (config.py): "csv" (por defecto) deja todo como está; "guias" corre la
 actualización a diario a las 03:35 (Bogotá), después de la corrida completa del ETL.
-POST /ordenes/actualizar-desde-guias la corre a mano con cualquiera de los dos valores.
+POST /ordenes/actualizar-desde-guias la corre a mano (solo con "guias").
+
+**Durante el día** (GESTION_INCREMENTAL, desde el 2026-12-15): después de cada corrida del ETL,
+`despues_del_etl` pasa por la misma carga solo las guías que cambiaron, para que /planillas muestre
+lo escaneado en el SCO sin esperar a las 03:35 (caso planilla 401620). No toca `ordenes` ni las
+guías sin f_emi válida: eso lo deja para la corrida diaria.
 """
 from __future__ import annotations
 
@@ -40,8 +45,10 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.database import AsyncSessionLocal
 from app.schemas.ordenes import CargaMasivaResult
 from app.services import ordenes_service
+from app.services.etl_guias import Resultado as ResultadoEtl
 
 log = logging.getLogger(__name__)
 
@@ -85,6 +92,24 @@ _SQL_GUIAS = text("""
               ) DESC,
               substring(btrim(orden) from '^-?[0-9]+')::bigint DESC NULLS LAST
 """)
+
+# Guías que el ETL escribió después de :marca, en la misma ventana. Las de f_emi vacía o futura no
+# van: transformar_dashboard les pone la de la fila anterior, y en un lote parcial sería otra.
+_SQL_CAMBIADAS = text("""
+    SELECT serial, orden, no_entidad, f_emi, f_esc, ciudad1, cod_sec, planilla, lot_esc,
+           cod_men, retorno, ret_esc, motivo, datos_cliente->>'courrier' AS courrier, actualizado
+      FROM operacion.guias
+     WHERE actualizado > :marca
+       AND (f_emi >= :corte OR f_esc >= :corte)
+       AND f_emi <= :hoy
+""")
+HORAS_AL_ARRANCAR = 24  # lo que se repasa al iniciar el backend (la marca vive en memoria)
+
+# La corrida diaria, la manual y la incremental escriben las mismas filas: de a una. Basta un
+# candado en memoria porque el backend corre con un solo proceso de uvicorn.
+_candado = asyncio.Lock()
+_marca: datetime | None = None
+_pendiente = True  # hay guías cambiadas sin pasar (al arrancar, o si la última vez falló)
 
 _SQL_COURIER_EXTERNO = text(
     "SELECT codigo FROM personal WHERE tipo_personal = 'courier_externo'"
@@ -212,9 +237,56 @@ async def actualizar_desde_guias(
     db: AsyncSession, dias: int = DIAS_VENTANA,
 ) -> CargaMasivaResult:
     """La carga masiva del Flujo 3 sin archivo: misma lógica que subir dashboard.csv."""
-    df = await filas_dashboard(db, dias)
-    log.info("gestion_guias: %d filas de operacion.guias (ventana %d días)", len(df), dias)
-    return await ordenes_service.procesar_chunks(_en_bloques(df), db)
+    async with _candado:
+        df = await filas_dashboard(db, dias)
+        log.info("gestion_guias: %d filas de operacion.guias (ventana %d días)", len(df), dias)
+        return await ordenes_service.procesar_chunks(_en_bloques(df), db)
+
+
+async def actualizar_cambiadas(
+    db: AsyncSession, marca: datetime,
+) -> tuple[CargaMasivaResult | None, datetime]:
+    """Pasa a seriales_gestion las guías con `actualizado` posterior a `marca`.
+
+    Devuelve el resultado (None si no había) y la marca nueva. No toca `ordenes`.
+    """
+    async with _candado:
+        hoy = datetime.now(ZONA).date()
+        res = await db.execute(_SQL_CAMBIADAS, {
+            "marca": marca, "corte": hoy - timedelta(days=DIAS_VENTANA), "hoy": hoy})
+        crudo = pd.DataFrame(res.fetchall(), columns=list(res.keys()))
+        if crudo.empty:
+            return None, marca
+        nueva = max(crudo.pop("actualizado")).to_pydatetime()
+        courier_externo = await cargar_courier_externo(db)
+        df = a_csv(transformar_dashboard(crudo, courier_externo, hoy=pd.Timestamp(hoy)))
+        r = await ordenes_service.procesar_chunks(_en_bloques(df), db, con_ordenes=False)
+    # procesar_chunks no lanza si falla un lote: lo deja en errores. Sin esto la marca avanzaría
+    # y esas guías no llegarían hasta la corrida diaria.
+    fallas = [e for e in r.errores if e.startswith("Error")]
+    if fallas:
+        raise RuntimeError(f"la carga de guías cambiadas tuvo errores: {fallas[0][:300]}")
+    return r, nueva
+
+
+async def despues_del_etl(r: ResultadoEtl) -> None:
+    """Lo llama etl_guias.ciclo después de cada corrida."""
+    global _marca, _pendiente
+    if settings.gestion_fuente != "guias" or not settings.gestion_incremental:
+        return
+    _pendiente = _pendiente or r.escritas > 0
+    if not _pendiente:
+        return
+    desde = _marca or datetime.now(ZONA) - timedelta(hours=HORAS_AL_ARRANCAR)
+    async with AsyncSessionLocal() as db:
+        res, _marca = await actualizar_cambiadas(db, desde)
+    _pendiente = False
+    if res is not None:
+        log.info(
+            "gestion_guias: incremental filas=%d ignoradas=%d nuevos=%d actualizados=%d bloqueados=%d",
+            res.total_filas, res.filas_ignoradas, res.seriales_nuevos,
+            res.seriales_actualizados, res.seriales_bloqueados,
+        )
 
 
 def _espera(ahora: datetime) -> float:

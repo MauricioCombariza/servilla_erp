@@ -63,7 +63,7 @@ for _nombre in ("app.services.imile_tracking", "app.services.etl_guias", "app.se
 async def lifespan(app: FastAPI):
     tareas = []
     if settings.etl_guias_activo and settings.environment != "test":
-        tareas.append(asyncio.create_task(etl_guias.ciclo(engine)))
+        tareas.append(asyncio.create_task(etl_guias.ciclo(engine, al_terminar=gestion_guias.despues_del_etl)))
         # Gestión de seriales desde operacion.guias: solo actúa con GESTION_FUENTE=guias
         tareas.append(asyncio.create_task(gestion_guias.ciclo(AsyncSessionLocal)))
     yield
