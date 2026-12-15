@@ -57,14 +57,16 @@ func main() {
 	log.Info("replicador iniciado", "archivos", len(archivos), "intervalo_min", cfg.IntervaloMinutos)
 
 	if cfg.Puente != nil {
-		p := puente.Puente{Pool: pool, Esquema: cfg.Puente.Esquema, Log: log}
+		p := puente.Puente{Pool: pool, Esquema: cfg.Puente.Esquema,
+			LlaveOrdenes: cfg.Puente.LlaveOrdenes, Log: log}
 		if s, ok := cfg.LaFuente().(fuente.Samba); ok {
 			p.Carpeta = puente.Samba{S: s, Recurso: cfg.Puente.Recurso}
 		} else {
 			p.Carpeta = puente.Local{Dir: cfg.Fuente.Recursos[cfg.Puente.Recurso]}
 		}
 		cadaP := time.Duration(cfg.Puente.Segundos) * time.Second
-		log.Info("puente de planilla-lleva activo", "recurso", cfg.Puente.Recurso, "segundos", cfg.Puente.Segundos)
+		log.Info("puente de planilla-lleva activo", "recurso", cfg.Puente.Recurso, "segundos", cfg.Puente.Segundos,
+			"ordenes", cfg.Puente.LlaveOrdenes != "")
 		go func() {
 			for {
 				if _, err := p.Ciclo(ctx); err != nil && ctx.Err() == nil {

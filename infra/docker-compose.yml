@@ -61,6 +61,10 @@ services:
       # Apagado, solo se le pide a quien ya lo configuró.
       MFA_OBLIGATORIO:   ${MFA_OBLIGATORIO:-false}
       MFA_CLAVE_CIFRADO: ${MFA_CLAVE_CIFRADO:-}
+      # Ingreso de órdenes: true = el SCO escribe en /datos/guias/erp_prueba/, no en los datos reales
+      INGRESO_ORDENES_PRUEBA: ${INGRESO_ORDENES_PRUEBA:-true}
+      # Histórico del año para los clientes generales: cambia cuando el SCO abre guia2701
+      INGRESO_HISTORICO_GENERAL: ${INGRESO_HISTORICO_GENERAL:-2601}
       # Llave del script de revisión de correos: solo sube propuestas a Seguimiento > Desde correo.
       # Vacía = recepción apagada. Va en infra/.env.
       SEGUIMIENTO_PROPUESTAS_LLAVE: ${SEGUIMIENTO_PROPUESTAS_LLAVE:-}
@@ -80,11 +84,13 @@ services:
       # Sesión de iMile (app/services/imile_sesion.py): sobrevive a reinicios del
       # contenedor, así no hay que volver a iniciar sesión (~30 s) cada vez
       - imile_secrets:/app/.secrets
+    # Ingreso de órdenes: /run/secrets/ordenes_puente (app/services/ingreso_ordenes.py).
     # S6: llaves del cifrado de campos personales (app/services/cifrado_s6.py), en
     # /run/secrets/s6_llave y /run/secrets/s6_indice. Nunca en el .env.
     secrets:
       - s6_llave
       - s6_indice
+      - ordenes_puente
     depends_on:
       postgres:
         condition: service_healthy
@@ -167,3 +173,7 @@ secrets:
     file: ${S6_LLAVES_DIR:-/root/servilla_llaves}/s6.llave
   s6_indice:
     file: ${S6_LLAVES_DIR:-/root/servilla_llaves}/s6_indice.llave
+  # Ingreso de órdenes: cifra el archivo en el puente. El replicador tiene la misma
+  # (llave_ordenes_archivo). El archivo debe existir ANTES de desplegar, o el backend no arranca.
+  ordenes_puente:
+    file: ${S6_LLAVES_DIR:-/root/servilla_llaves}/ordenes_puente.llave

@@ -94,6 +94,15 @@ class Settings(BaseSettings):
     # no corre (no escribe nada en claro).
     s6_llave_archivo: str = "/run/secrets/s6_llave"
     s6_indice_archivo: str = "/run/secrets/s6_indice"
+    # Ingreso de órdenes (ingreso_ordenes.py). La llave cifra el archivo en el puente; el replicador
+    # tiene la misma. Sin ella no se puede enviar. Es otra distinta de las S6.
+    ordenes_llave_archivo: str = "/run/secrets/ordenes_puente"
+    # Encendido: el SCO escribe en /datos/guias/erp_prueba/ y no en los datos reales
+    ingreso_ordenes_prueba: bool = True
+    # Histórico del SCO de cada destino. El de los clientes generales cambia con el año
+    ingreso_historico_general: str = "2601"
+    ingreso_historico_bcs: str = "8853"
+    ingreso_historico_serial_cliente: str = "8851"
     # Pantalla de buscar (paso 7 de la Ola 1): "guias" lee operacion.guias (serial, cédula y
     # teléfono); "bases_web" vuelve a la consulta vieja al MariaDB del WEB sin desplegar código.
     # La búsqueda por nombre sigue en bases_web con cualquiera de los dos valores.

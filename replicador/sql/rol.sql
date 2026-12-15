@@ -24,3 +24,6 @@ GRANT USAGE ON SCHEMA puente TO replicador;
 GRANT SELECT, UPDATE (entregado_en) ON puente.lleva_salida TO replicador;
 GRANT SELECT, INSERT ON puente.lleva_resultado TO replicador;
 GRANT SELECT, INSERT, UPDATE ON puente.latido TO replicador;
+-- Órdenes nuevas (migración 075): archivo_c está cifrado; el replicador lo abre con su llave
+GRANT SELECT, UPDATE (entregado_en) ON puente.orden_salida TO replicador;
+GRANT SELECT, INSERT ON puente.orden_resultado TO replicador;

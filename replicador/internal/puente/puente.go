@@ -9,6 +9,8 @@
 //  2. Copia cada llNNNNNN.res nuevo (resultado del aplicador) a <esquema>.lleva_resultado.
 //  3. Copia vivo.txt (latido del aplicador) a <esquema>.latido; visto_en solo cambia si el
 //     contenido cambió, así el reloj del SCO no importa.
+//  4. Lo mismo con las órdenes nuevas (orNNNNNN, tablas orden_*), solo si hay llave. Ese contenido
+//     trae datos personales: en Postgres está cifrado y se borra al llegar el resultado.
 //
 // El replicador solo escribe en el esquema puente y en esa carpeta del SCO.
 // Ver actualizacion_programa/docs/puente_planilla_lleva.md.
@@ -41,20 +43,47 @@ type Puente struct {
 	Carpeta Carpeta
 	Pool    *pgxpool.Pool
 	Esquema string // "puente"
-	Log     *slog.Logger
+	// Llave de orden_salida.archivo_c. Vacía: no se llevan órdenes, solo planillas.
+	LlaveOrdenes string
+	Log          *slog.Logger
 }
 
 type Resumen struct {
 	Subidos, Resultados int
+	OrdenesSubidas      int
+	OrdenesResultados   int
 	Latido              string
+}
+
+// canal es un tipo de envío: su prefijo de archivo (2 letras) y sus dos tablas.
+type canal struct {
+	prefijo, salida, resultado string
+	cifrado                    bool
+}
+
+var (
+	canalLleva   = canal{"ll", "lleva_salida", "lleva_resultado", false}
+	canalOrdenes = canal{"or", "orden_salida", "orden_resultado", true}
+)
+
+func (c canal) base(id int) string { return fmt.Sprintf("%s%06d", c.prefijo, id) }
+
+// id del envío al que pertenece un resultado (ll000123.res → 123).
+func (c canal) id(nombre string) (int, bool) {
+	m := nombreRes.FindStringSubmatch(strings.ToLower(nombre))
+	if m == nil || m[1] != c.prefijo {
+		return 0, false
+	}
+	id, err := strconv.Atoi(m[2])
+	return id, err == nil
 }
 
 // FoxPro 2.6 Unix recorta a 8 letras los nombres de archivo que crea: con "lleva_123.res" el
 // resultado del envío 123 caería en "lleva_12.res". Por eso llNNNNNN (2 + 6 dígitos).
-var nombreRes = regexp.MustCompile(`^ll(\d{6})\.res$`)
+var nombreRes = regexp.MustCompile(`^([a-z]{2})(\d{6})\.res$`)
 
-// Nombre base del envío en el SCO: ll000123.
-func Base(id int) string { return fmt.Sprintf("ll%06d", id) }
+// Nombre base de una planilla-lleva en el SCO: ll000123.
+func Base(id int) string { return canalLleva.base(id) }
 
 func (p Puente) t(tabla string) string {
 	e := p.Esquema
@@ -67,27 +96,41 @@ func (p Puente) t(tabla string) string {
 // Ciclo hace una vuelta completa. Un error en un envío no detiene los demás.
 func (p Puente) Ciclo(ctx context.Context) (Resumen, error) {
 	var r Resumen
-	n, err := p.subir(ctx)
+	n, err := p.subir(ctx, canalLleva)
 	r.Subidos = n
 	if err != nil {
 		return r, err
 	}
-	if r.Resultados, err = p.resultados(ctx); err != nil {
+	if r.Resultados, err = p.resultados(ctx, canalLleva); err != nil {
 		return r, err
 	}
-	r.Latido, err = p.latido(ctx)
-	return r, err
+	if r.Latido, err = p.latido(ctx); err != nil || p.LlaveOrdenes == "" {
+		return r, err
+	}
+	// De último: un problema con las órdenes no frena las planillas.
+	if r.OrdenesSubidas, err = p.subir(ctx, canalOrdenes); err != nil {
+		return r, fmt.Errorf("órdenes: %w", err)
+	}
+	if r.OrdenesResultados, err = p.resultados(ctx, canalOrdenes); err != nil {
+		return r, fmt.Errorf("órdenes: %w", err)
+	}
+	return r, nil
 }
 
-func (p Puente) subir(ctx context.Context) (int, error) {
-	filas, err := p.Pool.Query(ctx, "SELECT id, archivo FROM "+p.t("lleva_salida")+
-		" WHERE entregado_en IS NULL ORDER BY id")
+func (p Puente) subir(ctx context.Context, c canal) (int, error) {
+	// La llave va como parámetro: nunca queda en el texto de la consulta ni en el log.
+	col, cond, args := "convert_to(archivo, 'UTF8')", "", []any{}
+	if c.cifrado {
+		col, cond, args = "pgp_sym_decrypt_bytea(archivo_c, $1)", " AND archivo_c IS NOT NULL", []any{p.LlaveOrdenes}
+	}
+	filas, err := p.Pool.Query(ctx, "SELECT id, "+col+" FROM "+p.t(c.salida)+
+		" WHERE entregado_en IS NULL"+cond+" ORDER BY id", args...)
 	if err != nil {
 		return 0, err
 	}
 	type envio struct {
 		id      int
-		archivo string
+		archivo []byte
 	}
 	envios, err := pgx.CollectRows(filas, func(f pgx.CollectableRow) (envio, error) {
 		var e envio
@@ -98,9 +141,9 @@ func (p Puente) subir(ctx context.Context) (int, error) {
 	}
 	subidos := 0
 	for _, e := range envios {
-		base := Base(e.id)
+		base := c.base(e.id)
 		// Reclamarlo primero: desde aquí el ERP ya no lo anula.
-		tag, err := p.Pool.Exec(ctx, "UPDATE "+p.t("lleva_salida")+
+		tag, err := p.Pool.Exec(ctx, "UPDATE "+p.t(c.salida)+
 			" SET entregado_en = now() WHERE id = $1 AND entregado_en IS NULL", e.id)
 		if err != nil {
 			return subidos, err
@@ -111,32 +154,31 @@ func (p Puente) subir(ctx context.Context) (int, error) {
 		ya, err := p.Carpeta.Listar(ctx, base+".*")
 		ya = sinTemporales(ya)
 		if err == nil && len(ya) > 0 {
-			p.Log.Warn("puente: el envío ya estaba en el SCO, no se vuelve a subir", "id", e.id, "archivos", ya)
+			p.Log.Warn("puente: el envío ya estaba en el SCO, no se vuelve a subir", "canal", c.prefijo, "id", e.id, "archivos", ya)
 			continue
 		}
 		if err == nil {
-			err = p.Carpeta.Escribir(ctx, base+".txt", []byte(e.archivo))
+			err = p.Carpeta.Escribir(ctx, base+".txt", e.archivo)
 		}
 		if err != nil {
-			p.Log.Error("puente: no se pudo subir el envío", "id", e.id, "error", err)
-			_, _ = p.Pool.Exec(ctx, "UPDATE "+p.t("lleva_salida")+" SET entregado_en = NULL WHERE id = $1", e.id)
+			p.Log.Error("puente: no se pudo subir el envío", "canal", c.prefijo, "id", e.id, "error", err)
+			_, _ = p.Pool.Exec(ctx, "UPDATE "+p.t(c.salida)+" SET entregado_en = NULL WHERE id = $1", e.id)
 			continue
 		}
 		subidos++
-		p.Log.Info("puente: envío subido al SCO", "id", e.id)
+		p.Log.Info("puente: envío subido al SCO", "canal", c.prefijo, "id", e.id)
 	}
 	return subidos, nil
 }
 
-func (p Puente) resultados(ctx context.Context) (int, error) {
-	nombres, err := p.Carpeta.Listar(ctx, "ll*.res")
+func (p Puente) resultados(ctx context.Context, c canal) (int, error) {
+	nombres, err := p.Carpeta.Listar(ctx, c.prefijo+"*.res")
 	if err != nil {
 		return 0, err
 	}
 	ids := map[int]string{}
 	for _, n := range nombres {
-		if m := nombreRes.FindStringSubmatch(strings.ToLower(n)); m != nil {
-			id, _ := strconv.Atoi(m[1])
+		if id, ok := c.id(n); ok {
 			ids[id] = n
 		}
 	}
@@ -147,7 +189,7 @@ func (p Puente) resultados(ctx context.Context) (int, error) {
 	for id := range ids {
 		lista = append(lista, id)
 	}
-	filas, err := p.Pool.Query(ctx, "SELECT id FROM "+p.t("lleva_resultado")+" WHERE id = ANY($1)", lista)
+	filas, err := p.Pool.Query(ctx, "SELECT id FROM "+p.t(c.resultado)+" WHERE id = ANY($1)", lista)
 	if err != nil {
 		return 0, err
 	}
@@ -166,15 +208,15 @@ func (p Puente) resultados(ctx context.Context) (int, error) {
 			continue
 		}
 		linea := strings.TrimSpace(strings.SplitN(string(datos), "\n", 2)[0])
-		tag, err := p.Pool.Exec(ctx, "INSERT INTO "+p.t("lleva_resultado")+" (id, linea) SELECT $1, $2"+
-			" WHERE EXISTS (SELECT 1 FROM "+p.t("lleva_salida")+" WHERE id = $1) ON CONFLICT (id) DO NOTHING",
+		tag, err := p.Pool.Exec(ctx, "INSERT INTO "+p.t(c.resultado)+" (id, linea) SELECT $1, $2"+
+			" WHERE EXISTS (SELECT 1 FROM "+p.t(c.salida)+" WHERE id = $1) ON CONFLICT (id) DO NOTHING",
 			id, linea)
 		if err != nil {
 			return nuevos, err
 		}
 		if tag.RowsAffected() > 0 {
 			nuevos++
-			p.Log.Info("puente: resultado del SCO", "id", id, "linea", linea)
+			p.Log.Info("puente: resultado del SCO", "canal", c.prefijo, "id", id, "linea", linea)
 		}
 	}
 	return nuevos, nil
