@@ -59,3 +59,10 @@ def test_historial_completa_el_sur():
     assert corregir_con_historial(norte, {sur}) == sur
     assert corregir_con_historial(norte, {sur, norte}) == norte  # existen las dos: no se toca
     assert corregir_con_historial(norte, set()) == norte
+
+
+def test_la_n_es_numero():
+    buena = dir_num_sco("KRA 78A 130 20")
+    assert buena
+    for danada in ("KRA 78A N 130 20", "KRA 78 A Ñ 130 20", "KRA 78AÑ 130 20"):
+        assert dir_num_sco(danada) == buena
