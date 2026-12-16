@@ -62,7 +62,7 @@ async def test_opciones(api):
     r = (await client.get("/api/ingreso-ordenes/opciones", headers=cab)).json()
     assert r["siguiente"] == 900002 and not r["prueba"]
     assert r["clientes"] == [{"entidad": "CLIENTE X", "servicio": "SOBRES", "cod_ser": "0001", "ordenes": 1}]
-    assert len(r["layouts"]) == 4 and "_CHIA" in r["sectores"]
+    assert len(r["layouts"]) == 5 and "_CHIA" in r["sectores"]
 
 
 async def test_leer_archivo(api):

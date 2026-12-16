@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Literal
 
+import xlrd
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
@@ -26,6 +27,8 @@ CAMPOS = ("nombre", "direccion", "barrio", "ciudad", "departamento", "telefono",
           "consecutivo")
 OBLIGATORIOS = ("nombre", "direccion", "ciudad", "departamento")
 MAX_FILAS = 50_000
+MAX_TITULOS = 20  # filas con título que puede haber antes del encabezado
+_XLS = b"\xd0\xcf\x11\xe0"  # firma del Excel viejo
 
 # Nombre de columna o posición desde 1 (Excel y delimitado), o (inicio, fin) desde 1 (ancho fijo).
 Columna = str | int | tuple[int, int]
@@ -100,11 +103,35 @@ def _lineas(contenido: bytes) -> list[str]:
     return [ln.rstrip("\r") for ln in _decodificar(contenido).replace("\x1a", "").split("\n")]
 
 
+def _tabla_xls(contenido: bytes) -> Iterator[tuple[int, list[str]]]:
+    try:
+        libro = xlrd.open_workbook(file_contents=contenido, logfile=io.StringIO())
+        hojas = [h for h in libro.sheets() if h.visibility == 0]
+    except Exception as e:  # xlrd no tiene un error común para los archivos dañados o con clave
+        raise ArchivoInvalido("el archivo .xls está dañado o tiene clave") from e
+    if not hojas:
+        raise ArchivoInvalido("el Excel no tiene hojas visibles")
+
+    def valor(celda: xlrd.sheet.Cell) -> object:
+        if celda.ctype == xlrd.XL_CELL_DATE:
+            try:
+                return xlrd.xldate_as_datetime(celda.value, libro.datemode)
+            except (ValueError, OverflowError):
+                return celda.value
+        return None if celda.ctype == xlrd.XL_CELL_ERROR else celda.value
+
+    for n in range(hojas[0].nrows):
+        yield n + 1, [_texto(valor(c)) for c in hojas[0].row(n)]
+
+
 def _tabla_excel(contenido: bytes) -> Iterator[tuple[int, list[str]]]:
+    if contenido.startswith(_XLS):
+        yield from _tabla_xls(contenido)
+        return
     try:
         libro = load_workbook(io.BytesIO(contenido), read_only=True, data_only=True)
     except (InvalidFileException, zipfile.BadZipFile, KeyError, ValueError) as e:
-        raise ArchivoInvalido("el archivo no es un Excel .xlsx válido") from e
+        raise ArchivoInvalido("el archivo no es un Excel válido") from e
     try:
         hojas = [h for h in libro.worksheets if h.sheet_state == "visible"]
         if not hojas:
@@ -142,14 +169,26 @@ def _posiciones(layout: Layout, encabezado: list[str] | None) -> dict[str, int]:
 
 def _filas_tabla(tabla: Iterable[tuple[int, list[str]]], layout: Layout) -> Iterator[Fila]:
     posiciones = None if layout.encabezado else _posiciones(layout, None)
+    titulos, falla = 0, None
     for numero, celdas in tabla:
         if not any(celdas):
             continue
         if posiciones is None:
-            posiciones = _posiciones(layout, celdas)
+            # Algunos Excel traen un título antes del encabezado. Si ninguna fila sirve, se muestra lo que le
+            # faltó a la que más columnas tiene, que es la que parece encabezado
+            try:
+                posiciones = _posiciones(layout, celdas)
+            except ArchivoInvalido as e:
+                titulos += 1
+                if falla is None or sum(map(bool, celdas)) > falla[0]:
+                    falla = (sum(map(bool, celdas)), e)
+                if layout.tipo != "excel" or titulos == MAX_TITULOS:
+                    raise falla[1] from None
             continue
         yield Fila(numero, {c: celdas[i] if i < len(celdas) else ""
                             for c, i in posiciones.items()})
+    if posiciones is None and falla:
+        raise falla[1]
 
 
 def _filas_ancho_fijo(contenido: bytes, layout: Layout) -> Iterator[Fila]:

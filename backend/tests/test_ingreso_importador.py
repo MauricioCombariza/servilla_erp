@@ -1,10 +1,12 @@
 """Importador del ingreso de órdenes. Todos los datos son inventados."""
+import importlib
 import io
+from pathlib import Path
 
 import pytest
 from openpyxl import Workbook
 
-from app.services.ingreso_importador import ArchivoInvalido, Layout, leer
+from app.services.ingreso_importador import ArchivoInvalido, Layout, layout_de, leer
 
 COLS = {"nombre": "CLIENTE", "direccion": "DIRECCION", "ciudad": "CIUDAD",
         "departamento": "DEPARTAMENTO", "documento": "DOC"}
@@ -81,3 +83,27 @@ def test_layout_mal_definido():
             Layout(*args)
     with pytest.raises(ValueError):
         Layout("delimitado", {"nombre": "X"}, encabezado=False)
+
+
+def test_paquetes_de_leonisa_en_xls():
+    """Excel viejo con título y el encabezado en la fila 5, como DetalleRemision.xls."""
+    m = importlib.import_module("app.migrations.versions.076_layout_leonisa_paquetes")
+    a, b = leer((Path(__file__).parent / "datos" / "paquetes_leonisa.xls").read_bytes(), layout_de(m.DEFINICION))
+    assert (a.numero, b.numero) == (6, 7) and not a.errores
+    assert a.datos == {"nombre": "ANA PRUEBA", "documento": "123456789", "ciudad": "BOGOTA",
+                       "departamento": "CUNDINAMARCA", "barrio": "CENTRO", "direccion": "KRA 1A BIS # 2B 03 PISO 2",
+                       "telefono": "3000000000"}
+
+
+def test_titulo_antes_del_encabezado():
+    datos = ["Ana", "CL 1 2 3", "CALI", "VALLE", 1]
+    [f] = leer(_excel(["REMISION"], [], list(COLS.values()), datos), Layout("excel", COLS))
+    assert f.numero == 4 and f.datos["nombre"] == "Ana"
+    # El error habla de la fila que parece encabezado, no del título
+    with pytest.raises(ArchivoInvalido, match="«DOC» no está"):
+        leer(_excel(["REMISION"], list(COLS.values())[:4], datos[:4]), Layout("excel", COLS))
+
+
+def test_xls_danado():
+    with pytest.raises(ArchivoInvalido, match="dañado"):
+        leer(b"\xd0\xcf\x11\xe0" + b"x" * 600, Layout("excel", COLS))

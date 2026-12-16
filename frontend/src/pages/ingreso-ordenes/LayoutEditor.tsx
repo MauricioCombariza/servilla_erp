@@ -68,7 +68,7 @@ export function LayoutEditor({ inicial, onGuardado, onCerrar }: {
         </label>
         <label className="text-xs text-gray-600">Archivo
           <select className={`${input} block`} value={tipo} onChange={(e) => setTipo(e.target.value as Tipo)}>
-            <option value="excel">Excel (.xlsx)</option>
+            <option value="excel">Excel (.xlsx o .xls)</option>
             <option value="delimitado">Texto o CSV con separador</option>
             <option value="ancho_fijo">Texto de ancho fijo</option>
           </select>
