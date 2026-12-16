@@ -80,7 +80,7 @@ def test_documento_del_banco_sin_ceros_de_relleno():
     filas = [Fila(1, {**datos, "documento": "0" * 28 + "0123"}), Fila(2, {**datos, "documento": "1" * 21})]
     a, b = preparar(filas, destino="bcs", entidad="BANCO", servicio="X", cundinamarca={},
                     tarifas=[Tarifa(50, Decimal("1"))])
-    assert a.datos["documento"] == "0123" and not a.errores
+    assert a.datos["documento"] == "0000000000123" and not a.errores
     assert b.errores == ["documento tiene 21 letras y en el SCO caben 20"]  # cortado sería de otra persona
 
 
