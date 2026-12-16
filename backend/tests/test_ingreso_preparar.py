@@ -105,4 +105,4 @@ def test_abrevia_la_direccion_menos_la_del_banco():
     comun = {"entidad": "X", "servicio": "X", "cundinamarca": {}, "tarifas": [Tarifa(50, Decimal("1"))]}
     dirs = [preparar([Fila(1, dict(datos))], destino=d, **comun)[0].datos["direccion"]
             for d in ("general", "serial_cliente", "bcs")]
-    assert dirs == ["KRA 80 55 65", "KRA 80 55 65", "CARRERA 80 # 55 - 65"]
+    assert dirs == ["CR 80 55 65", "CR 80 55 65", "CARRERA 80 # 55 - 65"]
