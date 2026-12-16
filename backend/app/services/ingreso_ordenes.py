@@ -17,7 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from app.config import settings
-from app.services import cifrado_s6
+from app.services import cifrado_s6, ingreso_arrastre
 from app.services import ingreso_reglas as reglas
 from app.services.ingreso_archivo import Orden, armar
 from app.services.ingreso_importador import Fila
@@ -150,11 +150,11 @@ async def _cundinamarca(c: AsyncConnection) -> dict[str, str]:
     return reglas.sectores_cundinamarca([(f[0], f[1]) for f in filas])
 
 
-async def _conocidas(c: AsyncConnection, filas: Sequence[Fila]) -> set[str]:
-    """De las direcciones de Bogotá del archivo sin SUR, las que ya llegaron antes (como norte o sur)."""
+async def conocidas(c: AsyncConnection, direcciones: Sequence[str]) -> set[str]:
+    """De estas direcciones de Bogotá, las que ya llegaron antes (como norte o sur), en dir_num."""
     buscar: set[str] = set()
-    for f in filas:
-        if reglas.es_bogota(f.datos.get("ciudad")) and (d := dir_num_sco(f.datos.get("direccion"))):
+    for direccion in direcciones:
+        if d := dir_num_sco(direccion):
             buscar |= {d, version_sur(d) or d}
     if not buscar:
         return set()
@@ -180,7 +180,9 @@ async def revisar(c: AsyncConnection, filas: Sequence[Fila], *, destino: Destino
                   servicio: str, sectores: dict[int, str]) -> list[Guia]:
     guias = preparar(
         filas, destino=destino, entidad=entidad, servicio=servicio, tarifas=await _tarifas(c),
-        cundinamarca=await _cundinamarca(c), conocidas=await _conocidas(c, filas), sectores=sectores,
+        cundinamarca=await _cundinamarca(c), sectores=sectores,
+        conocidas=await conocidas(c, [f.datos.get("direccion", "") for f in filas
+                                      if reglas.es_bogota(f.datos.get("ciudad"))]),
         seriales_usados=await _usados(c, filas) if destino == "serial_cliente" else ())
     if sectores:
         validos = await sectores_validos(c)
@@ -249,6 +251,10 @@ async def crear(c: AsyncConnection, e: Encabezado, filas: Sequence[Fila], *, sec
         contenido = armar(orden, guias)
     except ValueError as err:
         raise OrdenInvalida(str(err)) from None
+    numeros = None
+    if settings.ingreso_arrastre:
+        vistas = await conocidas(c, [g.datos["direccion"] for g in guias if reglas.es_bogota(g.datos["ciudad"])])
+        numeros = [ingreso_arrastre.dir_num(g.datos["direccion"], g.datos["ciudad"], vistas) for g in guias]
     ingreso = await c.scalar(text("""
         INSERT INTO operacion.ingreso_ordenes (destino, historico, prueba, entidad, servicio, cod_ser, comentario,
             llego_en, f_radica, f_vence, guias, archivo_nombre, archivo_sha256, creado_por, orden, nro_guia)
@@ -267,6 +273,9 @@ async def crear(c: AsyncConnection, e: Encabezado, filas: Sequence[Fila], *, sec
     await c.execute(text("""INSERT INTO puente.orden_salida (id, archivo_c)
                             VALUES (:i, pgp_sym_encrypt_bytea(:a, :llave, :opc))"""),
                     {"i": ingreso, "a": contenido, "llave": llave_salida, "opc": cifrado_s6.OPCIONES})
+    if numeros is not None:
+        await ingreso_arrastre.enviar(c, ingreso, ingreso_arrastre.armar(e.numero, orden.historico, prueba, numeros),
+                                      llave_salida=llave_salida, usuario_id=usuario_id)
     return ingreso
 
 
@@ -319,10 +328,13 @@ async def listar(c: AsyncConnection, limite: int = 50, ingreso: int | None = Non
     filas = await c.execute(text("""
         SELECT o.id, o.orden, o.destino, o.prueba, o.entidad, o.servicio, o.comentario, o.guias, o.f_radica,
                o.f_vence, o.archivo_nombre, o.creado_en, o.anulado_en, o.serial_primero, o.serial_ultimo,
-               s.entregado_en, r.linea
+               s.entregado_en, r.linea, a.id AS a_id, a.entregado_en IS NOT NULL AS a_entregado, a.linea AS a_linea
           FROM operacion.ingreso_ordenes o
           LEFT JOIN puente.orden_salida s ON s.id = o.id
           LEFT JOIN puente.orden_resultado r ON r.id = o.id
+          LEFT JOIN LATERAL (SELECT x.id, x.entregado_en, y.linea FROM puente.arrastre_salida x
+                               LEFT JOIN puente.arrastre_resultado y ON y.id = x.id
+                              WHERE x.ingreso_id = o.id ORDER BY x.id DESC LIMIT 1) a ON true
          WHERE CAST(:i AS integer) IS NULL OR o.id = :i
          ORDER BY o.id DESC LIMIT :lim
     """), {"lim": limite, "i": ingreso})
@@ -330,6 +342,7 @@ async def listar(c: AsyncConnection, limite: int = 50, ingreso: int | None = Non
     for f in filas:
         d = dict(f._mapping)
         linea, entregado, anulado = d.pop("linea"), d.pop("entregado_en"), d.pop("anulado_en")
+        arrastre, arrastre_mensaje = ingreso_arrastre.estado(d.pop("a_id"), d.pop("a_entregado"), d.pop("a_linea"))
         mensaje = None
         if anulado is not None:
             estado = "anulada"
@@ -338,7 +351,12 @@ async def listar(c: AsyncConnection, limite: int = 50, ingreso: int | None = Non
             estado, mensaje = r.estado, r.mensaje
         else:
             estado = "en_sco" if entregado is not None else "en_cola"
-        out.append({**d, "estado": estado, "mensaje": mensaje})
+        if estado in ("anulada", "rechazada", "error"):  # sin orden no hay arrastre
+            arrastre = arrastre_mensaje = None
+        out.append({**d, "estado": estado, "mensaje": mensaje, "arrastre": arrastre,
+                    "arrastre_mensaje": arrastre_mensaje,
+                    "puede_arrastre": settings.ingreso_arrastre and estado == "ingresada"
+                    and arrastre in (None, "error")})
     return out
 
 
@@ -351,5 +369,7 @@ async def anular(c: AsyncConnection, ingreso: int) -> bool:
     if not (await c.execute(text("DELETE FROM puente.orden_salida WHERE id = :i AND entregado_en IS NULL"),
                             {"i": ingreso})).rowcount:
         raise YaEnSco
+    await c.execute(text("DELETE FROM puente.arrastre_salida WHERE ingreso_id = :i AND entregado_en IS NULL"),
+                    {"i": ingreso})
     await c.execute(text("UPDATE operacion.ingreso_ordenes SET anulado_en = now() WHERE id = :i"), {"i": ingreso})
     return True

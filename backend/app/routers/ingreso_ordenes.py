@@ -30,7 +30,7 @@ from app.schemas.ingreso_ordenes import (
     RevisarEntrada,
     Revision,
 )
-from app.services import cifrado_s6, guias_consulta, impresion_guias
+from app.services import cifrado_s6, guias_consulta, impresion_guias, ingreso_arrastre
 from app.services import ingreso_ordenes as svc
 from app.services.ingreso_importador import ArchivoInvalido, Fila, layout_de, leer, revisar
 from app.services.ingreso_reglas import fecha_radicacion
@@ -180,6 +180,24 @@ async def anular(ingreso: int, db: AsyncSession = Depends(get_db), _=_auth):
         raise HTTPException(status_code=409, detail="La orden ya está en el SCO: no se puede anular desde el ERP")
     if not anulada:
         raise HTTPException(status_code=404, detail="La orden no existe o ya estaba anulada")
+    await db.commit()
+
+
+@router.post("/{ingreso}/arrastre", status_code=204)
+async def pedir_arrastre(ingreso: int, db: AsyncSession = Depends(get_db), usuario: dict = _auth):
+    if not settings.ingreso_arrastre:
+        raise HTTPException(status_code=409, detail="El arrastre desde el ERP no está encendido: córrelo en el SCO")
+    try:
+        llaves, llave_salida = cifrado_s6.cargar(), svc.llave_puente()
+    except (cifrado_s6.SinLlaves, svc.SinLlavePuente):
+        raise HTTPException(status_code=503, detail="El arrastre no está disponible (faltan las llaves de cifrado)")
+    c = await db.connection()
+    await svc.asentar(c)
+    try:
+        await ingreso_arrastre.pedir(c, ingreso, conocidas=svc.conocidas, llaves=llaves, llave_salida=llave_salida,
+                                     usuario_id=usuario.get("id"))
+    except ingreso_arrastre.NoSePuede as err:
+        raise HTTPException(status_code=409, detail=str(err))
     await db.commit()
 
 

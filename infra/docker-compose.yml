@@ -63,6 +63,7 @@ services:
       MFA_CLAVE_CIFRADO: ${MFA_CLAVE_CIFRADO:-}
       # Ingreso de órdenes: true = el SCO escribe en /datos/guias/erp_prueba/, no en los datos reales
       INGRESO_ORDENES_PRUEBA: ${INGRESO_ORDENES_PRUEBA:-true}
+      INGRESO_ARRASTRE: ${INGRESO_ARRASTRE:-false}
       # Histórico del año para los clientes generales: cambia cuando el SCO abre guia2701
       INGRESO_HISTORICO_GENERAL: ${INGRESO_HISTORICO_GENERAL:-2601}
       # Llave del script de revisión de correos: solo sube propuestas a Seguimiento > Desde correo.

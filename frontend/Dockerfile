@@ -7,7 +7,8 @@ COPY package*.json ./
 RUN npm ci
 
 COPY . .
-RUN npm run build
+# Con la memoria por defecto de Node el build se quedó corto (2026-12-16)
+RUN NODE_OPTIONS=--max-old-space-size=4096 npm run build
 
 # ── Stage 2: serve ────────────────────────────────────────────────────────────
 FROM nginx:1.27-alpine

@@ -39,6 +39,10 @@ func preparar(t *testing.T) (*pgxpool.Pool, string) {
 			" creado_en timestamptz NOT NULL DEFAULT now(), entregado_en timestamptz)",
 		"CREATE TABLE " + e + ".orden_resultado (id integer PRIMARY KEY, linea text NOT NULL," +
 			" leido_en timestamptz NOT NULL DEFAULT now())",
+		"CREATE TABLE " + e + ".arrastre_salida (id integer PRIMARY KEY, archivo_c bytea," +
+			" creado_en timestamptz NOT NULL DEFAULT now(), entregado_en timestamptz)",
+		"CREATE TABLE " + e + ".arrastre_resultado (id integer PRIMARY KEY, linea text NOT NULL," +
+			" leido_en timestamptz NOT NULL DEFAULT now())",
 	} {
 		if _, err := pool.Exec(ctx, q); err != nil {
 			t.Fatal(err)
@@ -175,5 +179,35 @@ func TestOrdenes(t *testing.T) {
 	pool.QueryRow(ctx, "SELECT linea FROM "+esquema+".orden_resultado WHERE id = 1").Scan(&linea)
 	if linea != "OK|124033|29|1|2|" {
 		t.Fatalf("linea = %q", linea)
+	}
+}
+
+func TestArrastre(t *testing.T) {
+	pool, esquema := preparar(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	const llave = "llave-inventada-solo-para-la-prueba-0001"
+	avisos := 0
+	p := puente.Puente{Carpeta: puente.Local{Dir: dir}, Pool: pool, Esquema: esquema, LlaveOrdenes: llave,
+		AlTerminar: func() { avisos++ }, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if _, err := pool.Exec(ctx, "INSERT INTO "+esquema+
+		".arrastre_salida (id, archivo_c) VALUES (7, pgp_sym_encrypt_bytea('numeros', $1))", llave); err != nil {
+		t.Fatal(err)
+	}
+	r, err := p.Ciclo(ctx)
+	if err != nil || r.ArrastresSubidos != 1 || avisos != 0 {
+		t.Fatalf("subida: %+v, %v, avisos %d", r, err, avisos)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "ar000007.txt")); err != nil || string(b) != "numeros" {
+		t.Fatalf("ar000007.txt = %q, %v", b, err)
+	}
+	os.WriteFile(filepath.Join(dir, "ar000007.res"), []byte("OK|124036|1|0|0|\n"), 0o644)
+	for range 2 { // el segundo ciclo ya no lo cuenta
+		if r, err = p.Ciclo(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r.ArrastresResultados != 0 || avisos != 1 {
+		t.Fatalf("resultado: %+v, avisos %d", r, avisos)
 	}
 }

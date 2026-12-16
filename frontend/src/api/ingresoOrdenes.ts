@@ -78,6 +78,9 @@ export interface Ingreso {
   serial_ultimo: string | null;
   estado: "en_cola" | "en_sco" | "ingresada" | "rechazada" | "error" | "anulada";
   mensaje: string | null;
+  arrastre: "en_cola" | "en_sco" | "hecho" | "error" | null;
+  arrastre_mensaje: string | null;
+  puede_arrastre: boolean;
 }
 
 const entrada = (f: FilaEntrada): FilaEntrada => ({
@@ -115,6 +118,7 @@ export const ingresoOrdenesApi = {
   crear: (o: OrdenNueva) =>
     api.post<Ingreso>("/ingreso-ordenes", { ...o, filas: o.filas.map(entrada) }).then((r) => r.data),
   historial: () => api.get<Ingreso[]>("/ingreso-ordenes").then((r) => r.data),
+  arrastre: (id: number) => api.post(`/ingreso-ordenes/${id}/arrastre`),
   anular: (id: number) => api.post(`/ingreso-ordenes/${id}/anular`),
   guardarLayout: (l: Omit<LayoutCliente, "id">) =>
     api.put<LayoutCliente>("/ingreso-ordenes/layouts", l).then((r) => r.data),

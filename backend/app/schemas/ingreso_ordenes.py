@@ -149,3 +149,6 @@ class Ingreso(BaseModel):
     serial_ultimo: str | None
     estado: Literal["en_cola", "en_sco", "ingresada", "rechazada", "error", "anulada"]
     mensaje: str | None
+    arrastre: Literal["en_cola", "en_sco", "hecho", "error"] | None
+    arrastre_mensaje: str | None
+    puede_arrastre: bool

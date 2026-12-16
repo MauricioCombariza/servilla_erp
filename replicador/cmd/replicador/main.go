@@ -56,9 +56,17 @@ func main() {
 	archivos := cfg.LosArchivos()
 	log.Info("replicador iniciado", "archivos", len(archivos), "intervalo_min", cfg.IntervaloMinutos)
 
+	// Capacidad 1: varios avisos seguidos son una sola pasada.
+	adelantar := make(chan struct{}, 1)
 	if cfg.Puente != nil {
 		p := puente.Puente{Pool: pool, Esquema: cfg.Puente.Esquema,
-			LlaveOrdenes: cfg.Puente.LlaveOrdenes, Log: log}
+			LlaveOrdenes: cfg.Puente.LlaveOrdenes, Log: log,
+			AlTerminar: func() {
+				select {
+				case adelantar <- struct{}{}:
+				default:
+				}
+			}}
 		if s, ok := cfg.LaFuente().(fuente.Samba); ok {
 			p.Carpeta = puente.Samba{S: s, Recurso: cfg.Puente.Recurso}
 		} else {
@@ -93,6 +101,8 @@ func main() {
 		case <-ctx.Done():
 			log.Info("replicador detenido")
 			return
+		case <-adelantar:
+			log.Info("réplica adelantada: terminó un arrastre")
 		case <-time.After(time.Duration(cfg.IntervaloMinutos) * time.Minute):
 		}
 	}
