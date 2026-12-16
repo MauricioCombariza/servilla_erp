@@ -4,6 +4,7 @@ import { AlertCircle, CheckCircle2, Loader2, Plus, Send, Upload } from "lucide-r
 import { errorDe, ingresoOrdenesApi, type Destino, type GuiaRevisada, type OrdenGuias, type Revision } from "@/api/ingresoOrdenes";
 import { DESTINOS, input } from "./campos";
 import { Historial } from "./Historial";
+import { ImprimirGuias } from "./ImprimirGuias";
 import { LayoutEditor } from "./LayoutEditor";
 import { TablaGuias } from "./TablaGuias";
 
@@ -260,6 +261,7 @@ export function IngresoOrdenesPage() {
         </section>
       )}
       <Historial />
+      <ImprimirGuias />
     </div>
   );
 }
