@@ -282,6 +282,11 @@
     },
     {
       "recurso": "admin2",
+      "ruta": "cod_pos.dbf",
+      "tabla": "cod_pos"
+    },
+    {
+      "recurso": "admin2",
       "ruta": "cod_men.dbf",
       "tabla": "cod_men"
     },

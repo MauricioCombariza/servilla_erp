@@ -84,7 +84,22 @@ const entrada = (f: FilaEntrada): FilaEntrada => ({
   numero: f.numero, datos: f.datos, sector: f.sector, errores_archivo: f.errores_archivo,
 });
 
+export type FormatoGuia = "prueba" | "chica";
+export interface OrdenImprimir {
+  orden: number;
+  entidad: string;
+  servicio: string;
+  guias: number;
+  sin_arrastre: number;
+  formatos: FormatoGuia[];
+  partes: number;
+}
+
 export const ingresoOrdenesApi = {
+  ordenImprimir: (orden: number) => api.get<OrdenImprimir>(`/ingreso-ordenes/impresion/${orden}`).then((r) => r.data),
+  guiasPdf: (orden: number, formato: FormatoGuia, parte: number) =>
+    api.get<Blob>(`/ingreso-ordenes/impresion/${orden}/pdf`, { params: { formato, parte }, responseType: "blob", timeout: 180_000 })
+      .then((r) => r.data),
   opciones: () => api.get<Opciones>("/ingreso-ordenes/opciones").then((r) => r.data),
   leer: (archivo: File, layoutId: number, entidad: string, servicio: string) => {
     const f = new FormData();

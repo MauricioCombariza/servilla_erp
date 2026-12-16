@@ -1,17 +1,22 @@
 """Ingreso de órdenes desde el ERP: leer el archivo del cliente, revisar, enviar al SCO e historial.
 
 Ver app/services/ingreso_ordenes.py. La pantalla solo muestra lo que la persona acaba de subir o
-digitar: aquí no se descifra nada de la base.
+digitar: no se descifra nada de la base. La impresión de guías sí trae datos personales y queda en
+audit.accesos (S4).
 """
 import json
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, Query, Request, UploadFile
+from fastapi.responses import Response
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from app.auth.dependencies import require_page
+from app.auth.sesiones import ip_de
 from app.config import settings
 from app.database import get_db
 from app.schemas.ingreso_ordenes import (
@@ -21,10 +26,11 @@ from app.schemas.ingreso_ordenes import (
     LayoutCliente,
     LayoutGuardar,
     Opciones,
+    OrdenImprimir,
     RevisarEntrada,
     Revision,
 )
-from app.services import cifrado_s6
+from app.services import cifrado_s6, guias_consulta, impresion_guias
 from app.services import ingreso_ordenes as svc
 from app.services.ingreso_importador import ArchivoInvalido, Fila, layout_de, leer, revisar
 from app.services.ingreso_reglas import fecha_radicacion
@@ -175,3 +181,44 @@ async def anular(ingreso: int, db: AsyncSession = Depends(get_db), _=_auth):
     if not anulada:
         raise HTTPException(status_code=404, detail="La orden no existe o ya estaba anulada")
     await db.commit()
+
+
+# ── Impresión de guías ───────────────────────────────────────────────────────────
+
+async def _impresion(c: AsyncConnection, orden: int) -> impresion_guias.Impresion:
+    imp = await impresion_guias.leer(c, orden)
+    if imp is None:
+        raise HTTPException(status_code=404, detail=f"La orden {orden} todavía no ha llegado del SCO")
+    return imp
+
+
+@router.get("/impresion/{orden}", response_model=OrdenImprimir)
+async def orden_para_imprimir(orden: int = Path(ge=1, le=999_999), db: AsyncSession = Depends(get_db),
+                              _: dict = _auth):
+    imp = await _impresion(await db.connection(), orden)
+    g = imp.guias[0]
+    return OrdenImprimir(orden=orden, entidad=impresion_guias.t(g, "no_entidad"),
+                         servicio=impresion_guias.t(g, "n_servicio"), guias=len(imp.guias),
+                         sin_arrastre=imp.sin_arrastre, formatos=imp.formatos, partes=impresion_guias.partes(imp))
+
+
+@router.get("/impresion/{orden}/pdf")
+async def imprimir(request: Request, orden: int = Path(ge=1, le=999_999),
+                   formato: impresion_guias.Formato = Query(), parte: int = Query(1, ge=1),
+                   db: AsyncSession = Depends(get_db), usuario: dict = _auth):
+    c = await db.connection()
+    imp = await _impresion(c, orden)
+    if formato not in imp.formatos:
+        raise HTTPException(status_code=422, detail="Esa orden no lleva prueba de entrega: el cliente la manda impresa")
+    if parte > impresion_guias.partes(imp):
+        raise HTTPException(status_code=404, detail="Esa parte no existe")
+    n = impresion_guias.PAQUETE
+    await guias_consulta.registrar_acceso(
+        c, usuario=usuario, ip=ip_de(request), equipo=request.headers.get("user-agent"),
+        recurso=impresion_guias.RECURSO, modo=formato, termino=str(orden),
+        seriales=[impresion_guias.t(g, "serial") for g in imp.guias[(parte - 1) * n:parte * n]])
+    await db.commit()
+    contenido = await run_in_threadpool(impresion_guias.pdf, imp, formato, parte,
+                                        datetime.now(ZoneInfo("America/Bogota")))
+    return Response(content=contenido, media_type="application/pdf", headers={
+        "Content-Disposition": f'attachment; filename="guias_{orden}_{formato}_{parte}.pdf"', "Cache-Control": "no-store"})

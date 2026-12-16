@@ -122,6 +122,16 @@ class Revision(BaseModel):
     ya_ingresado_en: int | None = None  # orden con la que ya se ingresó este archivo
 
 
+class OrdenImprimir(BaseModel):
+    orden: int
+    entidad: str
+    servicio: str
+    guias: int
+    sin_arrastre: int  # todavía sin la dirección y el sector corregidos
+    formatos: list[Literal["prueba", "chica"]]
+    partes: int  # una orden grande sale en varios archivos
+
+
 class Ingreso(BaseModel):
     id: int
     orden: int
