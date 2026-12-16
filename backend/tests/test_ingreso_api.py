@@ -13,7 +13,8 @@ LLAVE = "llave-del-puente-solo-para-pruebas-000000"
 DATOS = {"nombre": "Ana Muñoz", "direccion": "CL 10 20 30 SUR", "barrio": "CENTRO", "ciudad": "BOGOTA D.C.",
          "departamento": "BOGOTA", "telefono": "3000000000", "documento": "123"}
 ORDEN = {"numero": 900100, "destino": "general", "entidad": "CLIENTE X", "servicio": "SOBRES", "cod_ser": "0001",
-         "comentario": "PRUEBA", "f_radica": "2026-12-16", "f_vence": "2026-12-20"}
+         "comentario": "PRUEBA", "f_radica": "2026-12-16", "f_vence": "2026-12-20",
+         "ordenar_por": "archivo"}
 
 
 @pytest.fixture
@@ -173,3 +174,17 @@ async def test_layout_incompleto(api):
 
 async def test_sin_permiso(client):
     assert (await client.get("/api/ingreso-ordenes")).status_code in (401, 403)
+
+
+async def test_orden_de_las_guias(api):
+    client, cab, db = api
+    chia = {"nombre": "Luis", "ciudad": "CHIA", "departamento": "CUNDINAMARCA", "direccion": "CARRERA 5 # 6 - 7"}
+    dos = filas(chia, {})
+    sin_elegir = {k: v for k, v in ORDEN.items() if k != "ordenar_por"}
+    r = await client.post("/api/ingreso-ordenes", headers=cab, json={**sin_elegir, "filas": dos})
+    assert r.status_code == 422
+    r = await crear(api, filas=dos, ordenar_por="sector")
+    assert r.status_code < 300, r.text
+    sectores = list(await db.scalars(text(
+        "SELECT cod_sec FROM operacion.ingreso_guias WHERE ingreso_id = :i ORDER BY secuencia"), {"i": r.json()["id"]}))
+    assert sectores[1] == "_CHIA" and sectores == sorted(sectores)  # Bogotá estaba de segunda

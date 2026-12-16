@@ -10,10 +10,12 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from app.services import ingreso_reglas as reglas
+from app.services.ingreso_direccion import abreviar
 from app.services.ingreso_importador import Fila
 from app.services.sector_sobres import corregir_con_historial, dir_num_sco, sector_dir_num
 
 Destino = Literal["general", "bcs", "serial_cliente"]
+OrdenGuias = Literal["archivo", "sector"]
 
 @dataclass(frozen=True)
 class Anchos:
@@ -28,11 +30,13 @@ ANCHOS: dict[Destino, Anchos] = {
     # guia8853: NOM_BCS, DIR_BCS, BAR_BCS, CIU_BCS llevan el texto completo. NOMBRED (30), DIRDES1 (43),
     # BARRD1 (15) y CIUDAD1 (15) quedan cortados, como hoy: no se avisa porque no se pierde nada
     "bcs": Anchos({"nombre": 65, "direccion": 65}, {"barrio": 35, "ciudad": 35}),
-    # guia8851: no hay otro campo con el texto completo. El nombre se corta, como hoy (1 de cada 5)
-    "serial_cliente": Anchos({"direccion": 43}, {"nombre": 30, "barrio": 15, "ciudad": 15}),
+    # guia8851: no hay otro campo con el texto completo. El nombre se corta, como hoy (1 de cada 5).
+    # IDENTDES tiene 17 y no 20 como en los otros dos
+    "serial_cliente": Anchos({"direccion": 43, "documento": 17, "referencia": 17},
+                             {"nombre": 30, "barrio": 15, "ciudad": 15}),
 }
 ANCHO_SERIAL_CLIENTE = 16  # guia8851.SERIAL
-# Iguales en los tres destinos. Un número de documento cortado sería el de otra persona: bloquea
+# En los tres destinos, salvo lo que cambie ANCHOS. Un número de documento cortado sería el de otra persona: bloquea
 COMUNES = Anchos({"documento": 20, "referencia": 20, "orden_cliente": 10, "consecutivo": 10},
                  {"telefono": 10, "celular": 10})
 
@@ -95,6 +99,9 @@ def preparar(filas: Sequence[Fila], *, destino: Destino, entidad: str, servicio:
         if len(doc) > COMUNES.bloquea["documento"] and doc.startswith("0"):
             # Banco: 28 ceros de relleno y los 4 últimos dígitos, que también pueden empezar por 0
             g.datos["documento"] = doc.lstrip("0").zfill(4)
+        # El Banco ya la manda abreviada y a 65 letras
+        if destino != "bcs" and (direccion := g.datos.get("direccion")):
+            g.datos["direccion"] = abreviar(direccion, ANCHOS[destino].bloquea["direccion"])
         if f.numero in a_mano:
             g.cod_sec, aviso = a_mano[f.numero], None
         else:
@@ -112,8 +119,9 @@ def preparar(filas: Sequence[Fila], *, destino: Destino, entidad: str, servicio:
             g.peso, g.valor = t.peso, str(t.valor)
         if destino == "serial_cliente":
             g.serial = g.datos.get("guia_cliente") or None
-        _anchos(g, COMUNES)
-        _anchos(g, ANCHOS[destino])  # al final: el sector se busca con la ciudad completa
+        propios = ANCHOS[destino]
+        # Al final: el sector se busca con la ciudad completa
+        _anchos(g, Anchos(COMUNES.bloquea | propios.bloquea, COMUNES.corta | propios.corta))
         out.append(g)
 
     if destino == "serial_cliente":
@@ -131,3 +139,9 @@ def preparar(filas: Sequence[Fila], *, destino: Destino, entidad: str, servicio:
             elif g.serial in usados:
                 g.errores.append("la guía del cliente ya fue ingresada")
     return out
+
+
+def ordenar(guias: Sequence[Guia], por: OrdenGuias) -> list[Guia]:
+    """El orden en que salen los seriales y se imprimen. Por sector, las que no tienen van al final; dentro de
+    cada sector se conserva el del archivo."""
+    return sorted(guias, key=lambda g: (not g.cod_sec, g.cod_sec)) if por == "sector" else list(guias)

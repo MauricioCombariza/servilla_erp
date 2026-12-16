@@ -1,13 +1,13 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, CheckCircle2, Loader2, Plus, Send, Upload } from "lucide-react";
-import { errorDe, ingresoOrdenesApi, type Destino, type GuiaRevisada, type Revision } from "@/api/ingresoOrdenes";
+import { errorDe, ingresoOrdenesApi, type Destino, type GuiaRevisada, type OrdenGuias, type Revision } from "@/api/ingresoOrdenes";
 import { DESTINOS, input } from "./campos";
 import { Historial } from "./Historial";
 import { LayoutEditor } from "./LayoutEditor";
 import { TablaGuias } from "./TablaGuias";
 
-const VACIA = { numero: "", entidad: "", servicio: "", cod_ser: "", comentario: "", f_radica: "", f_vence: "", nro_guia: "" };
+const VACIA = { numero: "", entidad: "", servicio: "", cod_ser: "", comentario: "", f_radica: "", f_vence: "", nro_guia: "", ordenar_por: "" as OrdenGuias | "" };
 type Origen = Pick<Revision, "archivo_nombre" | "archivo_sha256" | "ya_ingresado_en">;
 
 /**
@@ -61,7 +61,7 @@ export function IngresoOrdenesPage() {
     mutationFn: () => ingresoOrdenesApi.crear({
       numero: Number(o.numero), destino: destinoGuias, entidad: o.entidad.trim(), servicio: o.servicio.trim(),
       cod_ser: o.cod_ser.trim(), comentario: o.comentario.trim(), f_radica, f_vence: o.f_vence,
-      nro_guia: Number(o.nro_guia || 0), archivo_nombre: origen?.archivo_nombre ?? null,
+      nro_guia: Number(o.nro_guia || 0), ordenar_por: o.ordenar_por as OrdenGuias, archivo_nombre: origen?.archivo_nombre ?? null,
       archivo_sha256: origen?.archivo_sha256 ?? null, filas: guias,
     }),
     onMutate: () => setError(""),
@@ -84,7 +84,7 @@ export function IngresoOrdenesPage() {
 
   const faltan = [
     !/^\d{1,6}$/.test(o.numero) && "número de orden", !o.entidad.trim() && "cliente", !o.servicio.trim() && "servicio",
-    !o.f_vence && "fecha de vencimiento",
+    !o.f_vence && "fecha de vencimiento", !o.ordenar_por && "orden de las guías",
   ].filter(Boolean);
 
   function cambiarServicio(servicio: string) {
@@ -114,7 +114,7 @@ export function IngresoOrdenesPage() {
       sinSector && `${sinSector} guías van sin sector.`,
       origen?.ya_ingresado_en && `Este mismo archivo ya se ingresó en la orden ${origen.ya_ingresado_en}.`,
     ].filter(Boolean).join("\n");
-    if (confirm(`¿Enviar la orden ${o.numero} de ${o.entidad.trim()} con ${guias.length} guías?${avisos ? `\n\n${avisos}` : ""}`)) enviar.mutate();
+    if (confirm(`¿Enviar la orden ${o.numero} de ${o.entidad.trim()} con ${guias.length} guías, ${o.ordenar_por === "sector" ? "ordenadas por sector" : "en el orden en que llegaron"}?${avisos ? `\n\n${avisos}` : ""}`)) enviar.mutate();
   }
 
   return (
@@ -169,6 +169,14 @@ export function IngresoOrdenesPage() {
           <label className="text-xs text-gray-600">Guía de transporte
             <input className={`${input} block w-32`} inputMode="numeric" maxLength={6} value={o.nro_guia} placeholder="la de la orden"
               onChange={(e) => setO({ ...o, nro_guia: e.target.value.replace(/\D/g, "") })} />
+          </label>
+          <label className="text-xs text-gray-600">Orden de las guías
+            <select className={`${input} block w-52`} value={o.ordenar_por}
+              onChange={(e) => setO({ ...o, ordenar_por: e.target.value as OrdenGuias | "" })}>
+              <option value="">Elige una opción</option>
+              <option value="archivo">Como llegó la base</option>
+              <option value="sector">Por sector</option>
+            </select>
           </label>
         </div>
         {errorNumero && <p className="flex items-center gap-2 text-sm text-red-700"><AlertCircle size={16} /> {errorNumero}</p>}
