@@ -21,7 +21,7 @@ from app.services import cifrado_s6
 from app.services import ingreso_reglas as reglas
 from app.services.ingreso_archivo import Orden, armar
 from app.services.ingreso_importador import Fila
-from app.services.ingreso_preparar import Destino, Guia, preparar
+from app.services.ingreso_preparar import Destino, Guia, OrdenGuias, ordenar, preparar
 from app.services.sector_sobres import dir_num_sco, version_sur
 from app.services.sector_sobres_tabla import RANGOS
 
@@ -56,6 +56,7 @@ class Encabezado:
     comentario: str
     f_radica: date
     f_vence: date
+    ordenar_por: OrdenGuias
     nro_guia: int = 0
 
 
@@ -240,6 +241,7 @@ async def crear(c: AsyncConnection, e: Encabezado, filas: Sequence[Fila], *, sec
         raise OrdenInvalida("La orden no tiene guías")
     if malas := sum(bool(g.errores) for g in guias):
         raise OrdenInvalida(f"Hay {malas} guías con errores: corrígelas o quítalas antes de enviar")
+    guias = ordenar(guias, e.ordenar_por)
     orden = Orden(numero=e.numero, destino=e.destino, historico=historico(e.destino), entidad=e.entidad,
                   servicio=e.servicio, cod_ser=e.cod_ser, comentario=e.comentario, llego_en=ahora(),
                   f_radica=e.f_radica, f_vence=e.f_vence, nro_guia=e.nro_guia, prueba=prueba)

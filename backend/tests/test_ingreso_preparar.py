@@ -2,7 +2,7 @@
 from decimal import Decimal
 
 from app.services.ingreso_importador import Fila
-from app.services.ingreso_preparar import preparar
+from app.services.ingreso_preparar import Guia, ordenar, preparar
 from app.services.ingreso_reglas import Tarifa
 
 TARIFAS = [Tarifa(50, Decimal("721.75"), zona="bogota"), Tarifa(50, Decimal("801.08"), zona="resto"),
@@ -82,3 +82,27 @@ def test_documento_del_banco_sin_ceros_de_relleno():
                     tarifas=[Tarifa(50, Decimal("1"))])
     assert a.datos["documento"] == "0123" and not a.errores
     assert b.errores == ["documento tiene 21 letras y en el SCO caben 20"]  # cortado sería de otra persona
+
+
+def test_referencia_en_guia8851_tiene_17():
+    datos = {"nombre": "ANA", "direccion": "CL 10 20 30", "ciudad": "TUNJA", "departamento": "BOYACA",
+             "guia_cliente": "1", "referencia": "R" * 18}
+    comun = {"entidad": "X", "servicio": "X", "cundinamarca": {}, "tarifas": [Tarifa(50, Decimal("1"))]}
+    (c,) = preparar([Fila(1, dict(datos))], destino="serial_cliente", **comun)
+    (g,) = preparar([Fila(1, dict(datos))], destino="general", **comun)
+    assert c.errores == ["referencia tiene 18 letras y en el SCO caben 17"] and not g.errores
+
+
+def test_por_sector_las_que_no_tienen_van_al_final():
+    guias = [Guia(n, {}, cod_sec=s) for n, s in ((1, "V15, 12"), (2, ""), (3, "A 5, 8AM1"), (4, "V15, 12"))]
+    assert [g.numero for g in ordenar(guias, "sector")] == [3, 1, 4, 2]
+    assert [g.numero for g in ordenar(guias, "archivo")] == [1, 2, 3, 4]
+
+
+def test_abrevia_la_direccion_menos_la_del_banco():
+    datos = {"nombre": "ANA", "direccion": "CARRERA 80 # 55 - 65", "ciudad": "TUNJA", "departamento": "BOYACA",
+             "guia_cliente": "1"}
+    comun = {"entidad": "X", "servicio": "X", "cundinamarca": {}, "tarifas": [Tarifa(50, Decimal("1"))]}
+    dirs = [preparar([Fila(1, dict(datos))], destino=d, **comun)[0].datos["direccion"]
+            for d in ("general", "serial_cliente", "bcs")]
+    assert dirs == ["KRA 80 55 65", "KRA 80 55 65", "CARRERA 80 # 55 - 65"]

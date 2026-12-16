@@ -94,6 +94,7 @@ class CrearEntrada(RevisarEntrada):
     f_radica: date
     f_vence: date
     nro_guia: int = Field(0, ge=0, le=999_999)
+    ordenar_por: Literal["archivo", "sector"]  # sin valor por defecto: cambia en cada orden
     archivo_nombre: _texto(200) | None = None  # type: ignore[valid-type]
     archivo_sha256: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
 
