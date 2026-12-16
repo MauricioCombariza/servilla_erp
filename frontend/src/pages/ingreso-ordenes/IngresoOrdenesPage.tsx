@@ -202,7 +202,7 @@ export function IngresoOrdenesPage() {
             </label>
             <label className={`flex items-center gap-1.5 rounded bg-primary px-3 py-1.5 text-sm text-white ${!layout || ocupado ? "opacity-50" : "cursor-pointer"}`}>
               {leer.isPending ? <Loader2 size={16} className="animate-spin" /> : <Upload size={16} />} Elegir archivo
-              <input type="file" accept=".xlsx,.csv,.txt" className="sr-only" disabled={!layout || ocupado}
+              <input type="file" accept=".xlsx,.xls,.csv,.txt" className="sr-only" disabled={!layout || ocupado}
                 onChange={(e) => { const a = e.target.files?.[0]; e.target.value = ""; if (a) leer.mutate(a); }} />
             </label>
             <button type="button" onClick={() => setEditor("nuevo")} className="py-1.5 text-sm text-primary underline">Formato nuevo</button>
