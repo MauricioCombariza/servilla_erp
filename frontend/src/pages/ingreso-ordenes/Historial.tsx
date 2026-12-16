@@ -10,15 +10,29 @@ const ESTADO: Record<Ingreso["estado"], { texto: string; clase: string }> = {
   anulada: { texto: "anulada", clase: "bg-gray-100 text-gray-500" },
 };
 
+const ARRASTRE: Record<NonNullable<Ingreso["arrastre"]>, { texto: string; clase: string }> = {
+  en_cola: { texto: "en cola", clase: "bg-gray-100 text-gray-700" },
+  en_sco: { texto: "en el SCO", clase: "bg-blue-100 text-blue-800" },
+  hecho: { texto: "hecho", clase: "bg-green-100 text-green-800" },
+  error: { texto: "falló", clase: "bg-red-100 text-red-700" },
+};
+
+const enCurso = (x: Ingreso) => x.estado === "en_cola" || x.estado === "en_sco"
+  || (x.estado === "ingresada" && (x.arrastre === "en_cola" || x.arrastre === "en_sco"));
+
 export function Historial() {
   const qc = useQueryClient();
   const { data = [], isError } = useQuery({
     queryKey: ["ingreso-ordenes"],
     queryFn: ingresoOrdenesApi.historial,
-    refetchInterval: (q) => (q.state.data?.some((x) => x.estado === "en_cola" || x.estado === "en_sco") ? 10_000 : 60_000),
+    refetchInterval: (q) => (q.state.data?.some(enCurso) ? 10_000 : 60_000),
   });
   const anular = useMutation({
     mutationFn: (id: number) => ingresoOrdenesApi.anular(id),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["ingreso-ordenes"] }),
+  });
+  const arrastre = useMutation({
+    mutationFn: (id: number) => ingresoOrdenesApi.arrastre(id),
     onSettled: () => qc.invalidateQueries({ queryKey: ["ingreso-ordenes"] }),
   });
   return (
@@ -26,10 +40,11 @@ export function Historial() {
       <h2 className="font-semibold">Últimas órdenes</h2>
       {isError && <p className="text-sm text-red-700">No se pudo cargar el historial.</p>}
       {anular.isError && <p className="text-sm text-red-700">{errorDe(anular.error, "No se pudo anular")}</p>}
+      {arrastre.isError && <p className="text-sm text-red-700">{errorDe(arrastre.error, "No se pudo pedir el arrastre")}</p>}
       <div className="overflow-auto rounded-lg border bg-white">
         <table className="min-w-full text-xs">
           <thead className="bg-gray-50 text-left text-gray-600">
-            <tr>{["Orden", "Cliente", "Servicio", "Guías", "Creada", "Estado", "Seriales", "Respuesta del SCO", ""].map((c) => (
+            <tr>{["Orden", "Cliente", "Servicio", "Guías", "Creada", "Estado", "Seriales", "Respuesta del SCO", "Arrastre", ""].map((c) => (
               <th key={c} className="whitespace-nowrap px-2 py-1.5 font-medium">{c}</th>))}</tr>
           </thead>
           <tbody>
@@ -44,6 +59,14 @@ export function Historial() {
                 <td className="whitespace-nowrap px-2 py-1 font-mono">{x.serial_primero && `${x.serial_primero} a ${x.serial_ultimo}`}</td>
                 <td className="px-2 py-1">{x.mensaje}</td>
                 <td className="px-2 py-1">
+                  {x.arrastre && <span className={`whitespace-nowrap rounded-full px-2 py-0.5 ${ARRASTRE[x.arrastre].clase}`}>{ARRASTRE[x.arrastre].texto}</span>}
+                  {x.arrastre_mensaje && <span className="ml-1">{x.arrastre_mensaje}</span>}
+                  {x.puede_arrastre && (
+                    <button type="button" disabled={arrastre.isPending} className="ml-1 whitespace-nowrap text-blue-700 underline disabled:opacity-50"
+                      onClick={() => arrastre.mutate(x.id)}>{x.arrastre === "error" ? "Reintentar" : "Correr arrastre"}</button>
+                  )}
+                </td>
+                <td className="px-2 py-1">
                   {x.estado === "en_cola" && (
                     <button type="button" disabled={anular.isPending} className="text-red-700 underline disabled:opacity-50"
                       onClick={() => { if (confirm(`¿Anular la orden ${x.orden}?`)) anular.mutate(x.id); }}>Anular</button>
@@ -52,7 +75,7 @@ export function Historial() {
               </tr>
             ))}
             {data.length === 0 && !isError && (
-              <tr><td colSpan={9} className="px-2 py-3 text-center text-gray-500">Todavía no hay órdenes ingresadas desde el ERP.</td></tr>
+              <tr><td colSpan={10} className="px-2 py-3 text-center text-gray-500">Todavía no hay órdenes ingresadas desde el ERP.</td></tr>
             )}
           </tbody>
         </table>

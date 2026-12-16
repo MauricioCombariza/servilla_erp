@@ -99,6 +99,8 @@ class Settings(BaseSettings):
     ordenes_llave_archivo: str = "/run/secrets/ordenes_puente"
     # Encendido: el SCO escribe en /datos/guias/erp_prueba/ y no en los datos reales
     ingreso_ordenes_prueba: bool = True
+    # Correr arrastre al ingresar la orden. Encender solo con arr_erp.prg y el replicador nuevo instalados
+    ingreso_arrastre: bool = False
     # Histórico del SCO de cada destino. El de los clientes generales cambia con el año
     ingreso_historico_general: str = "2601"
     ingreso_historico_bcs: str = "8853"

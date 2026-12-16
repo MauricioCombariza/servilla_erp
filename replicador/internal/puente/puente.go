@@ -11,6 +11,8 @@
 //     contenido cambió, así el reloj del SCO no importa.
 //  4. Lo mismo con las órdenes nuevas (orNNNNNN, tablas orden_*), solo si hay llave. Ese contenido
 //     trae datos personales: en Postgres está cifrado y se borra al llegar el resultado.
+//  5. Y con el arrastre de esas órdenes (arNNNNNN, tablas arrastre_*), después de ellas: el
+//     aplicador necesita la orden ya ingresada. Al terminar uno, se adelanta la réplica (AlTerminar).
 //
 // El replicador solo escribe en el esquema puente y en esa carpeta del SCO.
 // Ver actualizacion_programa/docs/puente_planilla_lleva.md.
@@ -45,13 +47,17 @@ type Puente struct {
 	Esquema string // "puente"
 	// Llave de orden_salida.archivo_c. Vacía: no se llevan órdenes, solo planillas.
 	LlaveOrdenes string
-	Log          *slog.Logger
+	// Se llama cuando llega el resultado de un arrastre: la orden quedó lista para imprimir.
+	AlTerminar func()
+	Log        *slog.Logger
 }
 
 type Resumen struct {
 	Subidos, Resultados int
 	OrdenesSubidas      int
 	OrdenesResultados   int
+	ArrastresSubidos    int
+	ArrastresResultados int
 	Latido              string
 }
 
@@ -62,8 +68,9 @@ type canal struct {
 }
 
 var (
-	canalLleva   = canal{"ll", "lleva_salida", "lleva_resultado", false}
-	canalOrdenes = canal{"or", "orden_salida", "orden_resultado", true}
+	canalLleva    = canal{"ll", "lleva_salida", "lleva_resultado", false}
+	canalOrdenes  = canal{"or", "orden_salida", "orden_resultado", true}
+	canalArrastre = canal{"ar", "arrastre_salida", "arrastre_resultado", true}
 )
 
 func (c canal) base(id int) string { return fmt.Sprintf("%s%06d", c.prefijo, id) }
@@ -113,6 +120,15 @@ func (p Puente) Ciclo(ctx context.Context) (Resumen, error) {
 	}
 	if r.OrdenesResultados, err = p.resultados(ctx, canalOrdenes); err != nil {
 		return r, fmt.Errorf("órdenes: %w", err)
+	}
+	if r.ArrastresSubidos, err = p.subir(ctx, canalArrastre); err != nil {
+		return r, fmt.Errorf("arrastre: %w", err)
+	}
+	if r.ArrastresResultados, err = p.resultados(ctx, canalArrastre); err != nil {
+		return r, fmt.Errorf("arrastre: %w", err)
+	}
+	if r.ArrastresResultados > 0 && p.AlTerminar != nil {
+		p.AlTerminar()
 	}
 	return r, nil
 }

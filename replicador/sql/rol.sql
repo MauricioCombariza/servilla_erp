@@ -27,3 +27,6 @@ GRANT SELECT, INSERT, UPDATE ON puente.latido TO replicador;
 -- Órdenes nuevas (migración 075): archivo_c está cifrado; el replicador lo abre con su llave
 GRANT SELECT, UPDATE (entregado_en) ON puente.orden_salida TO replicador;
 GRANT SELECT, INSERT ON puente.orden_resultado TO replicador;
+-- Arrastre de esas órdenes (migración 077), también cifrado
+GRANT SELECT, UPDATE (entregado_en) ON puente.arrastre_salida TO replicador;
+GRANT SELECT, INSERT ON puente.arrastre_resultado TO replicador;
