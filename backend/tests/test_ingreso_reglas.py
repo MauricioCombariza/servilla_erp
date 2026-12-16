@@ -111,3 +111,13 @@ def test_sector_de_cundinamarca_por_municipio():
     ("NORTE DE SANT", "ENVIGOEX"), ("SANTANDER", "J.R.G."), ("VAUPES", None), ("", None)])
 def test_courrier_del_banco(dpto, courrier):
     assert r.courrier_banco(dpto) == courrier
+
+
+@pytest.mark.parametrize(("ciudad", "courrier", "sector"), [
+    ("SOACHA", "SERVILLA", "A_SOACHA_1"), ("GIRARDOT", "PRINDEL", "_GIRARDOT"), ("TOCAIMA", "PRINDEL", "_TOCAIMA"),
+    ("ZIPAQUIRÁ", "LECTA", "_ZIPAQUIRA"), ("FACATATIVA", "LECTA", "_FACATATIV"), ("LA CALERA", "LECTA", "_LA CALERA"),
+    ("FUSAGASUGA", "LECTA", "_CUNDIN"), ("MOSQUERA - CMAR", "LECTA", "_MOSQUE")])
+def test_cundinamarca_en_el_banco(ciudad, courrier, sector):
+    sec_uni = {"SOACHA": "A_SOACHA_1", "MOSQUERA": "_MOSQUE", "FUSAGASUGA": "_FUSAGA"}
+    assert r.courrier_banco("CUNDINAMARCA", ciudad) == courrier
+    assert r.sector_cundinamarca_banco(ciudad, sec_uni) == sector

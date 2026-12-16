@@ -54,11 +54,11 @@ class Guia:
     avisos: list[str] = field(default_factory=list)
 
 
-def _sector(datos: Mapping[str, str], cundinamarca: Mapping[str, str],
+def _sector(datos: Mapping[str, str], destino: Destino, cundinamarca: Mapping[str, str],
             conocidas: set[str]) -> tuple[str, str | None]:
     """(sector, aviso)."""
     ciudad, dpto = datos.get("ciudad", ""), datos.get("departamento", "")
-    if reglas.es_bogota(ciudad):
+    if reglas.es_bogota(ciudad) or reglas.clave_municipio(ciudad) == "FONTIBON":
         leida = dir_num_sco(datos.get("direccion"))
         if leida is None:
             return "", "no se pudo leer la dirección: falta el sector"
@@ -68,7 +68,10 @@ def _sector(datos: Mapping[str, str], cundinamarca: Mapping[str, str],
             return "", "la dirección no está en ningún sector: falta el sector"
         return sector, None if dir_num == leida else "se tomó como SUR: así llegó en órdenes anteriores"
     if reglas.normalizar(dpto).startswith("CUND"):
-        sector = cundinamarca.get(reglas.clave_municipio(ciudad), "")
+        if destino == "bcs":
+            sector = reglas.sector_cundinamarca_banco(ciudad, cundinamarca)
+        else:
+            sector = cundinamarca.get(reglas.clave_municipio(ciudad), "")
         return sector, None if sector else "el municipio no está en sec_uni: falta el sector"
     sector = reglas.sector_por_departamento(dpto) or ""
     return sector, None if sector else "el departamento no tiene sector"
@@ -97,19 +100,20 @@ def preparar(filas: Sequence[Fila], *, destino: Destino, entidad: str, servicio:
         g = Guia(f.numero, dict(f.datos), errores=list(f.errores), avisos=list(f.avisos))
         doc = g.datos.get("documento", "")
         if len(doc) > COMUNES.bloquea["documento"] and doc.startswith("0"):
-            # Banco: 28 ceros de relleno y los 4 últimos dígitos, que también pueden empezar por 0
-            g.datos["documento"] = doc.lstrip("0").zfill(4)
+            # Banco: 28 ceros de relleno y los 4 últimos dígitos, que también pueden empezar por 0. En
+            # guia8853 quedan 13: arrastre busca ese documento en las órdenes anteriores
+            g.datos["documento"] = doc.lstrip("0").zfill(13 if destino == "bcs" else 4)
         # El Banco ya la manda abreviada y a 65 letras
         if destino != "bcs" and (direccion := g.datos.get("direccion")):
             g.datos["direccion"] = abreviar(direccion, ANCHOS[destino].bloquea["direccion"])
         if f.numero in a_mano:
             g.cod_sec, aviso = a_mano[f.numero], None
         else:
-            g.cod_sec, aviso = _sector(g.datos, cundinamarca, vistas)
+            g.cod_sec, aviso = _sector(g.datos, destino, cundinamarca, vistas)
         if aviso and g.datos.get("ciudad") and g.datos.get("departamento"):
             g.avisos.append(aviso)
         if destino == "bcs":
-            g.courrier = reglas.courrier_banco(g.datos.get("departamento")) or ""
+            g.courrier = reglas.courrier_banco(g.datos.get("departamento"), g.datos.get("ciudad")) or ""
             if not g.courrier and g.datos.get("departamento"):
                 g.avisos.append("el departamento no tiene courier")
         t = reglas.tarifa(tarifas, destino, entidad, servicio, g.datos.get("ciudad"))

@@ -9,7 +9,7 @@ no coincidían con la regla y quedaban con la tarifa o el sector equivocados.
 from __future__ import annotations
 
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -110,20 +110,41 @@ def sectores_cundinamarca(sec_uni: Iterable[tuple[str, str]]) -> dict[str, str]:
     return {"SOACHA": "A_SOACHA_1"} | {c: s.pop() for c, s in vistos.items() if len(s) == 1}
 
 
-# Courier de cada departamento en el Banco, según las órdenes 124015 y 124016
+# Mensajería de cada departamento en el Banco. Va en el .DAT que se le devuelve. Sale de sus guías de
+# sep-dic 2026: cada departamento tiene una sola, menos Cundinamarca.
 COURRIER_BANCO: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("SERVILLA", ("BOGOTA", "CUNDI")),
-    ("PRINDEL", ("ANTIO", "CALDA", "CAQUE", "CAUCA", "HUILA", "NARIN", "NARIÑ", "QUIND", "RISAR",
+    ("SERVILLA", ("BOGOTA",)),
+    ("PRINDEL", ("ANTIO", "CALDA", "CAQUE", "CAUCA", "CHOCO", "HUILA", "NARIN", "NARIÑ", "QUIND", "RISAR",
                  "TOLIM", "VALLE")),
-    ("LECTA", ("ATLAN", "BOLIV", "CESAR", "CORDO", "MAGDA", "SUCRE")),
+    ("LECTA", ("ATLAN", "BOLIV", "CESAR", "CORDO", "CUNDI", "GUAJI", "LA GUAJI", "MAGDA", "SAN ANDR", "SUCRE")),
     ("J.R.G.", ("SANTA",)), ("ENVIGOEX", ("NORTE",)),
     ("F&S", ("ARAUC", "CASAN", "META")), ("POSTAL_COL", ("BOYAC",)),
+    ("SAUL_VARGAS", ("AMAZO", "GUAIN", "GUAVI", "PUTUM", "VICHA")),
 )
+COURRIER_BANCO_CUNDI = {"SOACHA": "SERVILLA", "FONTIBON": "SERVILLA", "GIRARDOT": "PRINDEL", "TOCAIMA": "PRINDEL"}
 
 
-def courrier_banco(dpto: str | None) -> str | None:
+def courrier_banco(dpto: str | None, ciudad: str | None = "") -> str | None:
     d = normalizar(dpto)
+    if d.startswith("CUNDI"):
+        if es_bogota(ciudad):
+            return "SERVILLA"
+        if propia := COURRIER_BANCO_CUNDI.get(clave_municipio(ciudad)):
+            return propia
     return next((c for c, prefijos in COURRIER_BANCO if d.startswith(prefijos)), None)
+
+
+# Municipios de Cundinamarca con sector propio en el Banco, como quedan en guia8853. Los demás, _CUNDIN.
+# Mosquera llega sin sector en todas sus guías: se le pone el de sec_uni.
+_PROPIOS_BANCO = ("CAJICA", "CHIA", "COTA", "FACATATIVA", "FUNZA", "GACHANCIPA", "GIRARDOT", "LA CALERA",
+                  "MADRID", "NEMOCON", "SIBATE", "SOPO", "TABIO", "TENJO", "TOCAIMA", "ZIPAQUIRA")
+
+
+def sector_cundinamarca_banco(ciudad: str | None, sec_uni: Mapping[str, str]) -> str:
+    clave = clave_municipio(ciudad)
+    if clave in ("SOACHA", "MOSQUERA"):
+        return sec_uni.get(clave, "")
+    return f"_{clave[:9]}" if clave in _PROPIOS_BANCO else "_CUNDIN"
 
 
 # ── Tarifa y peso ────────────────────────────────────────────────────────────────
