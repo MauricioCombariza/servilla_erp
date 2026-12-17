@@ -93,6 +93,21 @@ async def test_pronticourrier_solo_guia_chica(orden):
     assert (await client.get(f"{base}/pdf", headers=cab, params={"formato": "chica"})).status_code == 200
 
 
+async def test_aliadas_del_banco_no_se_imprimen(orden):
+    client, cab, db = orden
+    base = "/api/ingreso-ordenes/impresion/900100"
+    await db.execute(text("ALTER TABLE legacy.guia9901 ADD courrier text"))
+    await db.execute(text("""UPDATE legacy.guia9901 SET courrier =
+        CASE _recno WHEN 1 THEN 'PRINDEL   ' WHEN 2 THEN 'LECTA' ELSE 'SERVILLA' END"""))
+    r = (await client.get(base, headers=cab)).json()
+    assert (r["guias"], r["aliadas"]) == (1, 2)
+    imp = await svc.leer(await db.connection(), 900100)
+    assert [g["serial"] for g in imp.guias] == ["9906840014"]
+    await db.execute(text("UPDATE legacy.guia9901 SET courrier = 'LECTA'"))
+    assert (await client.get(base, headers=cab)).status_code == 422
+    assert (await client.get(f"{base}/pdf", headers=cab, params={"formato": "prueba"})).status_code == 422
+
+
 @pytest.fixture
 async def orden(api):  # noqa: F811
     client, cab, db = api
@@ -122,7 +137,7 @@ async def test_orden_para_imprimir(orden):
     client, cab, db = orden
     r = await client.get("/api/ingreso-ordenes/impresion/900100", headers=cab)
     assert r.status_code == 200, r.text
-    assert r.json() == {"orden": 900100, "entidad": "CLIENTE X", "servicio": "SOBRES", "guias": 3,
+    assert r.json() == {"orden": 900100, "entidad": "CLIENTE X", "servicio": "SOBRES", "guias": 3, "aliadas": 0,
                         "sin_arrastre": 1, "formatos": ["prueba", "chica"], "partes": 1}
     imp = await svc.leer(await db.connection(), 900100)
     assert [g["secuencia"] for g in imp.guias] == ["8", "10", "11"]  # por número, no por texto

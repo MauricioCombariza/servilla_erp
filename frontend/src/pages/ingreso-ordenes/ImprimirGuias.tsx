@@ -45,6 +45,9 @@ export function ImprimirGuias() {
       {r && (
         <>
           <p className="text-sm"><b>{r.orden}</b> · {r.entidad} · {r.servicio} · {r.guias.toLocaleString("es-CO")} guías</p>
+          {r.aliadas > 0 && (
+            <p className="text-sm text-gray-600">{r.aliadas.toLocaleString("es-CO")} guías más son de PRINDEL o LECTA y no se imprimen.</p>
+          )}
           {r.sin_arrastre > 0 && (
             <p className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
               {r.sin_arrastre.toLocaleString("es-CO")} guías todavía no han pasado por arrastre: saldrían sin la dirección y el sector corregidos.

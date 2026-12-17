@@ -93,6 +93,7 @@ export interface OrdenImprimir {
   entidad: string;
   servicio: string;
   guias: number;
+  aliadas: number;
   sin_arrastre: number;
   formatos: FormatoGuia[];
   partes: number;
