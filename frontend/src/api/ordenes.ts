@@ -32,11 +32,14 @@ export const ordenesApi = {
 
   anular: (id: number) => api.delete(`/ordenes/${id}`),
 
-  cargaMasiva: (file: File) => {
+  cargaMasiva: (file: File, onAvance?: (porcentaje: number) => void) => {
     const form = new FormData();
     form.append("file", file);
     return api.post<CargaMasivaResult>("/ordenes/carga-masiva", form, {
       headers: { "Content-Type": "multipart/form-data" },
+      onUploadProgress: (e) => {
+        if (e.total) onAvance?.(Math.round((100 * e.loaded) / e.total));
+      },
     });
   },
 };

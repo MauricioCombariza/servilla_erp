@@ -1,7 +1,8 @@
 import { useState, useRef } from "react";
 import { useNavigate } from "react-router-dom";
-import { Upload, ArrowLeft, CheckCircle, AlertCircle, FileText } from "lucide-react";
+import { Upload, ArrowLeft, CheckCircle, AlertCircle, FileText, Info } from "lucide-react";
 import { ordenesApi, type CargaMasivaResult } from "@/api/ordenes";
+import { comprimirCsv } from "@/utils/comprimir";
 
 // Debe coincidir con MAX_UPLOAD_BYTES en backend/app/routers/ordenes.py
 const MAX_MB = 150;
@@ -20,6 +21,7 @@ export function CargaMasivaPage() {
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<CargaMasivaResult | null>(null);
   const [error, setError] = useState("");
+  const [avance, setAvance] = useState(0); // % subido; en 100 el servidor está procesando
 
   async function handleUpload() {
     if (!file) return;
@@ -31,14 +33,20 @@ export function CargaMasivaPage() {
       return;
     }
     setLoading(true);
+    setAvance(0);
     setResult(null);
     setError("");
     try {
-      const r = await ordenesApi.cargaMasiva(file);
+      const r = await ordenesApi.cargaMasiva(await comprimirCsv(file), setAvance);
       setResult(r.data);
     } catch (e: unknown) {
-      const msg = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-      setError(msg ?? "Error al procesar el archivo");
+      const resp = (e as { response?: { status?: number; data?: { detail?: string } } })?.response;
+      setError(
+        resp?.status === 401
+          ? "La subida tardó más de lo que dura el permiso de la sesión (5 minutos) y no se procesó. " +
+            "Vuelve a intentarlo con una conexión más rápida o con un archivo más pequeño."
+          : resp?.data?.detail ?? "Error al procesar el archivo",
+      );
     } finally {
       setLoading(false);
     }
@@ -55,6 +63,14 @@ export function CargaMasivaPage() {
       </button>
 
       <h1 className="text-xl font-semibold text-gray-900 mb-1">Carga masiva de órdenes</h1>
+      <div className="my-4 bg-blue-50 border border-blue-200 rounded-xl p-4 flex items-start gap-3">
+        <Info size={18} className="text-blue-600 flex-shrink-0 mt-0.5" />
+        <p className="text-sm text-blue-900">
+          <span className="font-medium">Ya no hace falta subir dashboard.csv.</span> El ERP toma esos datos
+          directamente del SCO durante el día y hace una actualización completa a las 3:35 a. m. El informe
+          Delivered de iMile y los demás archivos sí se siguen subiendo aquí.
+        </p>
+      </div>
       <div className="text-sm text-gray-500 mb-6 space-y-1">
         <p><span className="font-medium">CSV manual:</span>{" "}
           <code className="bg-gray-100 px-1 rounded text-xs">orden, serial, fecha_recepcion, nombre_cliente, tipo_servicio, ambito</code>
@@ -115,7 +131,7 @@ export function CargaMasivaPage() {
           {loading ? (
             <>
               <span className="animate-spin inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full" />
-              Procesando...
+              {avance < 100 ? `Subiendo… ${avance} %` : "Procesando…"}
             </>
           ) : (
             <>
