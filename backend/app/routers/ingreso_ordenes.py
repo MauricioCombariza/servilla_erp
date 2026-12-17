@@ -204,7 +204,10 @@ async def pedir_arrastre(ingreso: int, db: AsyncSession = Depends(get_db), usuar
 # ── Impresión de guías ───────────────────────────────────────────────────────────
 
 async def _impresion(c: AsyncConnection, orden: int) -> impresion_guias.Impresion:
-    imp = await impresion_guias.leer(c, orden)
+    try:
+        imp = await impresion_guias.leer(c, orden)
+    except impresion_guias.SoloAliadas as err:
+        raise HTTPException(status_code=422, detail=str(err))
     if imp is None:
         raise HTTPException(status_code=404, detail=f"La orden {orden} todavía no ha llegado del SCO")
     return imp
@@ -216,7 +219,7 @@ async def orden_para_imprimir(orden: int = Path(ge=1, le=999_999), db: AsyncSess
     imp = await _impresion(await db.connection(), orden)
     g = imp.guias[0]
     return OrdenImprimir(orden=orden, entidad=impresion_guias.t(g, "no_entidad"),
-                         servicio=impresion_guias.t(g, "n_servicio"), guias=len(imp.guias),
+                         servicio=impresion_guias.t(g, "n_servicio"), guias=len(imp.guias), aliadas=imp.aliadas,
                          sin_arrastre=imp.sin_arrastre, formatos=imp.formatos, partes=impresion_guias.partes(imp))
 
 

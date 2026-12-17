@@ -127,6 +127,7 @@ class OrdenImprimir(BaseModel):
     entidad: str
     servicio: str
     guias: int
+    aliadas: int  # de PRINDEL o LECTA: no se imprimen
     sin_arrastre: int  # todavía sin la dirección y el sector corregidos
     formatos: list[Literal["prueba", "chica"]]
     partes: int  # una orden grande sale en varios archivos

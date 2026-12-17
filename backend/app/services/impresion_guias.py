@@ -34,9 +34,14 @@ _MESES = ("Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", 
 _MESES_LARGOS = ("ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO", "JULIO", "AGOSTO", "SEPTIEMBRE", "OCTUBRE",
                  "NOVIEMBRE", "DICIEMBRE")
 _TABLA = re.compile(r"^guia\d{4}$")
+ALIADAS = {"PRINDEL", "LECTA"}  # Banco: solo se les manda la base, sus guías no se imprimen aquí
 
 
 # ── Datos ────────────────────────────────────────────────────────────────────────
+
+class SoloAliadas(Exception):
+    """La orden no tiene ninguna guía para imprimir."""
+
 
 @dataclass(frozen=True)
 class Impresion:
@@ -47,6 +52,7 @@ class Impresion:
     empresa: dict[str, Any]
     sectores: dict[str, dict[str, Any]] = field(repr=False)
     postales: dict[tuple[str, str], str] = field(default_factory=dict, repr=False)
+    aliadas: int = 0  # guías que no se imprimen: van por PRINDEL o LECTA
 
     @property
     def formatos(self) -> list[Formato]:
@@ -69,6 +75,10 @@ def _proper(texto: str) -> str:
     return " ".join(p.capitalize() for p in texto.split())
 
 
+def es_aliada(guia: Mapping[str, Any]) -> bool:
+    return t(guia, "courrier").upper() in ALIADAS
+
+
 def _numero(texto: str) -> int:
     m = re.match(r"\s*(\d+)", texto)
     return int(m[1]) if m else 0
@@ -89,6 +99,10 @@ async def leer(c: AsyncConnection, orden: int) -> Impresion | None:
                AND NOT l._borrado"""), {"n": orden, "t": tabla})
     if not guias:
         return None
+    total = len(guias)
+    guias = [g for g in guias if not es_aliada(g)]
+    if not guias:
+        raise SoloAliadas(f"Las {total} guías de la orden {orden} son de PRINDEL o LECTA: no se imprimen aquí")
     # grupos.prg: por ent_aux (los VIP aparte) y secuencia
     guias.sort(key=lambda g: (t(g, "ent_aux"), _numero(t(g, "secuencia")), t(g, "serial")))
     encabezado = await c.scalar(text("""SELECT to_jsonb(o) FROM legacy.ordenes o
@@ -101,7 +115,8 @@ async def leer(c: AsyncConnection, orden: int) -> Impresion | None:
     sectores = {t(s, "cod_sec"): s for s in await c.scalars(text("""
         SELECT DISTINCT ON (btrim(cod_sec)) to_jsonb(s) FROM legacy.sec_uni s
          WHERE NOT _borrado AND btrim(cod_sec) <> '' ORDER BY btrim(cod_sec), _recno"""))}
-    return Impresion(orden, min(tablas)[4:], guias, encabezado, empresa, sectores, await _postales(c))
+    return Impresion(orden, min(tablas)[4:], guias, encabezado, empresa, sectores, await _postales(c),
+                     total - len(guias))
 
 
 async def _postales(c: AsyncConnection) -> dict[tuple[str, str], str]:
