@@ -21,9 +21,9 @@ Lo aprendido en la primera corrida real (2026-11-20, ~700 guías seguidas, ningu
     detiene la corrida (el resto queda para la próxima carga).
 
 Después de cada carga masiva del informe Delivered se consultan las guías entregadas que
-aún no tienen tracking (completar_tracking_pendiente). Solo las que pasan de 2 días desde el
-escaneo en bodega: con 48 h o menos cumplen el ANS con o sin descuento, así que el tracking
-no cambia el resultado (ver tiempo_entrega_service). Se apaga con
+aún no tienen tracking (completar_tracking_pendiente). Solo las que pasan de 24 h desde el
+escaneo en bodega: con 24 h o menos cumplen los dos ANS (24 y 48 h) con o sin descuento, así
+que el tracking no cambia el resultado (ver tiempo_entrega_service). Se apaga con
 IMILE_TRACKING_ACTIVO=false (por defecto).
 """
 import asyncio
@@ -39,7 +39,7 @@ from sqlalchemy import text
 from app.database import AsyncSessionLocal
 from app.services.imile_sesion import ImileSesion, imile_sesion
 from app.services.imile_tula import ImileConsultaError, encabezados_api
-from app.services.tiempo_entrega_service import ANS_HORAS, SQL_INICIO_BODEGA
+from app.services.tiempo_entrega_service import ANS_24_HORAS, ANS_HORAS, SQL_INICIO_BODEGA
 
 logger = logging.getLogger(__name__)
 
@@ -317,8 +317,8 @@ _FILTRO_PENDIENTES = f"""
     FROM seriales_gestion sg
     WHERE sg.fecha_entrega IS NOT NULL AND sg.novedades_imile IS NULL
       AND sg.tracking_intentos < :max_intentos
-      -- Solo las de más de 2 días desde la bodega: las demás cumplen sin el tracking
-      AND sg.fecha_entrega - {SQL_INICIO_BODEGA} > make_interval(hours => :ans_horas)
+      -- Solo las de más de 24 h desde la bodega: las demás cumplen sin el tracking
+      AND sg.fecha_entrega - {SQL_INICIO_BODEGA} > make_interval(hours => :horas_minimas)
       -- Rango opcional de fecha de entrega (el del informe de tiempo de entrega)
       AND (CAST(:desde AS date) IS NULL
            OR sg.fecha_entrega >= (CAST(:desde AS date)::timestamp AT TIME ZONE 'America/Bogota'))
@@ -327,7 +327,9 @@ _FILTRO_PENDIENTES = f"""
 """
 _PENDIENTES = text(f"""
     SELECT sg.serial {_FILTRO_PENDIENTES}
-    ORDER BY sg.tracking_intentos, sg.fecha_entrega DESC
+    -- Primero las de más de 48 h: sin tracking no se miden en ningún ANS
+    ORDER BY (sg.fecha_entrega - {SQL_INICIO_BODEGA} > make_interval(hours => {ANS_HORAS})) DESC,
+             sg.tracking_intentos, sg.fecha_entrega DESC
     LIMIT :limite
 """)
 _CONTAR_PENDIENTES = text(f"SELECT count(*) {_FILTRO_PENDIENTES}")
@@ -367,7 +369,7 @@ class ResumenTracking:
 
 
 def _params(desde: date | None, hasta: date | None) -> dict:
-    return {"max_intentos": MAX_INTENTOS, "ans_horas": ANS_HORAS, "desde": desde, "hasta": hasta}
+    return {"max_intentos": MAX_INTENTOS, "horas_minimas": ANS_24_HORAS, "desde": desde, "hasta": hasta}
 
 
 async def contar_pendientes(db, desde: date | None = None, hasta: date | None = None) -> int:
@@ -389,7 +391,7 @@ async def completar_tracking_pendiente(
     desde: date | None = None, hasta: date | None = None,
 ) -> ResumenTracking:
     """Consulta el tracking de las guías entregadas que aún no lo tienen y lo guarda.
-    Solo las de más de 2 días desde el escaneo en bodega (las demás cumplen sin él).
+    Solo las de más de 24 h desde el escaneo en bodega (las demás cumplen sin él).
     Con desde/hasta, solo las entregadas en ese rango (botón del informe de tiempo de entrega).
     Si ya hay una corrida en curso (dos cargas seguidas), no arranca otra."""
     global ultima_corrida

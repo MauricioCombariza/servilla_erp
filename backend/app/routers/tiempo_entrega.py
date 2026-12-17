@@ -42,7 +42,9 @@ async def listar(
     _validar(desde, hasta)
     guias = await svc.listar(db, desde, hasta)
     return TiempoEntregaResponse(
-        desde=desde, hasta=hasta, ans_horas=svc.ANS_HORAS, descuento_horas=svc.DESCUENTO_HORAS,
+        desde=desde, hasta=hasta, ans_horas=svc.ANS_HORAS,
+        ans_24_horas=svc.ANS_24_HORAS, meta_24_porcentaje=svc.META_24_PORCENTAJE,
+        descuento_horas=svc.DESCUENTO_HORAS,
         descuento_reprogramacion_horas=svc.DESCUENTO_REPROGRAMACION_HORAS,
         resumen=svc.resumir(guias), por_zona=svc.resumir_por_zona(guias), guias=guias,
     )

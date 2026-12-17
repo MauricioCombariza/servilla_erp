@@ -11,8 +11,9 @@ export interface GuiaTiempoEntrega {
   horas_reales: number | null;
   horas_ajustadas: number | null;
   cumple: boolean | null; // null = falta el tracking
+  cumple_24h: boolean | null; // null = pendiente: falta el tracking para saberlo
   alertas: AlertaTiempoEntrega[];
-  // "bodega" = ≤ 2 días desde el escaneo en bodega: cumple sin consultar el tracking
+  // "bodega" = ≤ 2 días desde el escaneo en bodega, sin tracking o sin llegada en él
   fuente_inicio: "tracking" | "bodega" | null;
   zona: string | null; // del despacho sectorizado o, si no está, de la tula
 }
@@ -45,12 +46,19 @@ export interface ResumenTiempoEntrega {
   porcentaje_cumple_sin_descuento: number | null;
   sin_revisar_tracking: number; // ≤ 2 días desde la bodega: cumplen sin consultar el tracking
   alertas: Record<AlertaTiempoEntrega, number>;
+  medidas_24h: number; // las medidas menos las pendientes de tracking
+  cumplen_24h: number;
+  porcentaje_cumple_24h: number | null;
+  porcentaje_cumple_24h_sin_descuento: number | null;
+  pendientes_24h: number;
 }
 
 export interface TiempoEntregaResponse {
   desde: string;
   hasta: string;
   ans_horas: number;
+  ans_24_horas: number;
+  meta_24_porcentaje: number; // % de guías que deben cumplir 24 h
   descuento_horas: number;
   descuento_reprogramacion_horas: number;
   resumen: ResumenTiempoEntrega;
@@ -69,10 +77,14 @@ export interface ResumenZona {
   p90_horas_ajustadas: number | null;
   con_devoluciones: number;
   sin_tracking: number;
+  medidas_24h: number;
+  cumplen_24h: number;
+  porcentaje_cumple_24h: number | null;
+  pendientes_24h: number;
 }
 
 export interface TrackingPendientes {
-  pendientes: number; // > 2 días desde la bodega, sin tracking y con intentos disponibles
+  pendientes: number; // > 24 h desde la bodega, sin tracking y con intentos disponibles
   activo: boolean;
 }
 

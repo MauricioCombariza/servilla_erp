@@ -8,13 +8,19 @@
 - Tiempo real: horas seguidas entre la fecha inicial y la entrega.
 - Tiempo ajustado: tiempo real − descuentos, nunca menos de 0 (una novedad el mismo día
   de la entrega dejaba la guía en negativo).
-- Cumple el ANS si el tiempo ajustado ≤ 48 h.
+- Dos ANS sobre el mismo tiempo ajustado: 48 h, y 24 h con meta del 90 % de las guías
+  (2026-12-17).
 - Solo entran guías entregadas: las devoluciones totales nunca tienen fecha de entrega.
 - El rango de fechas filtra por el día de entrega, en hora de Bogotá.
-- El tracking solo se consulta si la guía pasa de 2 días (48 h) desde el escaneo en bodega
+- El tracking solo se consulta si la guía pasa de 24 h desde el escaneo en bodega
   (`tula_seriales.fecha_escaneo`; si no está en ninguna tula, `f_esc` a las 00:00). Una guía
-  de 48 h o menos cumple con o sin descuento: se mide desde la bodega, con 0 devoluciones
-  (fuente "bodega"). Si ya tiene tracking, se usa el tracking (es más exacto).
+  de 24 h o menos cumple los dos ANS con o sin descuento: se mide desde la bodega, con 0
+  devoluciones (fuente "bodega"). Si ya tiene tracking, se usa el tracking (es más exacto).
+- Una guía de 24 a 48 h desde la bodega sin tracking cumple el ANS de 48 h (medida desde la
+  bodega), pero queda pendiente en el de 24 h: una devolución puede hacerla cumplir. Mientras
+  haya pendientes el % de 24 h es provisional (tiende a salir alto).
+- Si el tracking no trae la llegada a la estación y la guía es de 48 h o menos desde la
+  bodega, se mide desde la bodega con las devoluciones del tracking.
 - Una guía de más de 2 días sin tracking todavía sale en el listado, pero no cuenta para el %
   ni los promedios.
 - Zona: la del despacho sectorizado (`paquetes_despacho.zona`) o, si el serial no está ahí, la
@@ -37,6 +43,8 @@ from app.services.excel_utils import construir_excel_multi
 
 TZ = ZoneInfo("America/Bogota")
 ANS_HORAS = 48
+ANS_24_HORAS = 24
+META_24_PORCENTAJE = 90  # % de guías que deben cumplir el ANS de 24 h
 DESCUENTO_HORAS = 24
 DESCUENTO_REPROGRAMACION_HORAS = 5 * 24
 MAX_HORAS_AJUSTADAS = 7 * 24
@@ -59,7 +67,7 @@ FUENTE_BODEGA = "bodega"
 
 # Inicio aproximado sin consultar el tracking: primer escaneo de la guía en una tula o, si
 # no está en ninguna, el día de escaneo (f_esc) a las 00:00 de Bogotá. Decide qué guías
-# necesitan el tracking (más de ANS_HORAS hasta la entrega). Usa el alias `sg`.
+# necesitan el tracking (más de ANS_24_HORAS hasta la entrega). Usa el alias `sg`.
 SQL_INICIO_BODEGA = """COALESCE(
         (SELECT min(ts.fecha_escaneo) FROM tula_seriales ts WHERE ts.serial = sg.serial),
         sg.f_esc::timestamp AT TIME ZONE 'America/Bogota')"""
@@ -100,14 +108,20 @@ class GuiaTiempoEntrega:
     cumple: bool | None
     alertas: tuple[str, ...] = ()
     # De dónde sale la fecha inicial: "tracking" (llegada a la estación) o "bodega"
-    # (≤ 2 días, no se consultó el tracking). None si falta el tracking.
+    # (≤ 2 días, sin tracking o sin llegada en el tracking). None si falta el tracking.
     fuente_inicio: str | None = None
     zona: str | None = None
+    cumple_24h: bool | None = None  # None = pendiente: falta el tracking para saberlo
+    tracking_consultado: bool = False
 
     @property
     def medida(self) -> bool:
         """Cuenta para el % y los promedios: tiene tracking y el dato es posible."""
         return self.cumple is not None and not ALERTAS_QUE_EXCLUYEN.intersection(self.alertas)
+
+    @property
+    def medida_24h(self) -> bool:
+        return self.medida and self.cumple_24h is not None
 
 
 @dataclass(frozen=True)
@@ -130,6 +144,11 @@ class Resumen:
     sin_revisar_tracking: int  # ≤ 2 días desde la bodega: cumplen sin consultar el tracking
     porcentaje_cumple_sin_descuento: float | None
     alertas: dict[str, int]  # guías por alerta (una guía puede tener varias)
+    medidas_24h: int  # base del % de 24 h: las medidas menos las pendientes de tracking
+    cumplen_24h: int
+    porcentaje_cumple_24h: float | None
+    porcentaje_cumple_24h_sin_descuento: float | None
+    pendientes_24h: int  # falta el tracking para saber si cumplen 24 h
 
 
 @dataclass(frozen=True)
@@ -144,6 +163,10 @@ class ResumenZona:
     p90_horas_ajustadas: float | None
     con_devoluciones: int
     sin_tracking: int
+    medidas_24h: int
+    cumplen_24h: int
+    porcentaje_cumple_24h: float | None
+    pendientes_24h: int
 
 
 def _descuento(devoluciones: int, reprogramaciones: int) -> int:
@@ -189,9 +212,13 @@ def medir(r, *, cod_men: str | None = None, mensajero: str | None = None,
     inicio_bodega, devoluciones y reprogramaciones (las columnas de `_SQL`). También lo usa
     la consulta de órdenes (consulta_ordenes.py)."""
     inicio, devoluciones, reprog_fila = r.fecha_llegada_ds, r.devoluciones, r.reprogramaciones
-    fuente = FUENTE_TRACKING if devoluciones is not None else None
-    if devoluciones is None and necesita_tracking(r.inicio_bodega, r.fecha_entrega) is False:
-        inicio, devoluciones, reprog_fila, fuente = r.inicio_bodega, 0, 0, FUENTE_BODEGA
+    consultado = devoluciones is not None
+    fuente = FUENTE_TRACKING if consultado else None
+    if ((not consultado or inicio is None)
+            and necesita_tracking(r.inicio_bodega, r.fecha_entrega) is False):
+        inicio, fuente = r.inicio_bodega, FUENTE_BODEGA
+        if not consultado:
+            devoluciones, reprog_fila = 0, 0
     reprog = reprog_fila or 0
     reales, ajustadas, cumple = calcular(inicio, r.fecha_entrega, devoluciones, reprog)
     if cumple is None:
@@ -205,15 +232,28 @@ def medir(r, *, cod_men: str | None = None, mensajero: str | None = None,
         alertas=detectar_alertas(reales, ajustadas, devoluciones, reprog),
         fuente_inicio=fuente,
         zona=zona,
+        cumple_24h=cumple_en_24h(ajustadas, consultado),
+        tracking_consultado=consultado,
     )
 
 
-def necesita_tracking(inicio_bodega: datetime | None, fecha_entrega: datetime) -> bool | None:
-    """True si pasan más de 2 días (ANS) entre la bodega y la entrega: solo entonces el
+def cumple_en_24h(horas_ajustadas: float | None, tracking_consultado: bool) -> bool | None:
+    """Sin tracking, más de 24 h no es un incumplimiento todavía: una devolución sin
+    descontar puede hacerla cumplir. Queda pendiente (None)."""
+    if horas_ajustadas is None:
+        return None
+    if horas_ajustadas <= ANS_24_HORAS:
+        return True
+    return False if tracking_consultado else None
+
+
+def necesita_tracking(inicio_bodega: datetime | None, fecha_entrega: datetime,
+                      horas: int = ANS_HORAS) -> bool | None:
+    """True si pasan más de `horas` (el ANS) entre la bodega y la entrega: solo entonces el
     descuento por devoluciones puede cambiar el resultado. None si no hay inicio en bodega."""
     if inicio_bodega is None:
         return None
-    return (fecha_entrega - inicio_bodega).total_seconds() > ANS_HORAS * 3600
+    return (fecha_entrega - inicio_bodega).total_seconds() > horas * 3600
 
 
 def _promedio(valores: list[float]) -> float | None:
@@ -243,6 +283,9 @@ def resumir(guias: list[GuiaTiempoEntrega]) -> Resumen:
     ajustadas = [g.horas_ajustadas for g in medidas]
     con_devoluciones = sum(1 for g in medidas if g.devoluciones)
     sin_descuento = sum(1 for h in reales if h <= ANS_HORAS)
+    medidas_24h = [g for g in medidas if g.medida_24h]
+    cumplen_24h = sum(1 for g in medidas_24h if g.cumple_24h)
+    sin_descuento_24h = sum(1 for g in medidas_24h if g.horas_reales <= ANS_24_HORAS)
     return Resumen(
         total=len(guias),
         con_tracking=con_tracking,
@@ -259,9 +302,14 @@ def resumir(guias: list[GuiaTiempoEntrega]) -> Resumen:
         con_devoluciones=con_devoluciones,
         porcentaje_con_devoluciones=_porcentaje(con_devoluciones, len(medidas)),
         cumplen_sin_descuento=sin_descuento,
-        sin_revisar_tracking=sum(1 for g in medidas if g.fuente_inicio == FUENTE_BODEGA),
+        sin_revisar_tracking=sum(1 for g in medidas if not g.tracking_consultado),
         porcentaje_cumple_sin_descuento=_porcentaje(sin_descuento, len(medidas)),
         alertas={a: sum(1 for g in guias if a in g.alertas) for a in ALERTAS},
+        medidas_24h=len(medidas_24h),
+        cumplen_24h=cumplen_24h,
+        porcentaje_cumple_24h=_porcentaje(cumplen_24h, len(medidas_24h)),
+        porcentaje_cumple_24h_sin_descuento=_porcentaje(sin_descuento_24h, len(medidas_24h)),
+        pendientes_24h=sum(1 for g in guias if g.cumple_24h is None),
     )
 
 
@@ -280,6 +328,8 @@ def resumir_por_zona(guias: list[GuiaTiempoEntrega]) -> list[ResumenZona]:
             promedio_horas_ajustadas=r.promedio_horas_ajustadas,
             p90_horas_ajustadas=r.p90_horas_ajustadas,
             con_devoluciones=r.con_devoluciones, sin_tracking=r.sin_tracking,
+            medidas_24h=r.medidas_24h, cumplen_24h=r.cumplen_24h,
+            porcentaje_cumple_24h=r.porcentaje_cumple_24h, pendientes_24h=r.pendientes_24h,
         ))
     sin_dato = 101.0  # zonas sin medidas van después de las medidas
     return sorted(filas, key=lambda z: (z.zona == SIN_ZONA,
@@ -293,14 +343,17 @@ def _fecha(v: datetime | None) -> str | None:
 
 _COLUMNAS = ["Guía", "Zona", "Código", "Mensajero", "Devoluciones", "Reprogramaciones",
              "Fecha inicial (llegada DS)", "Fecha de entrega", "Tiempo real (h)",
-             "Tiempo ajustado (h)", "Cumple ANS 48 h", "Inicio medido desde", "Alertas"]
-_WIDTHS = [20, 18, 8, 30, 13, 17, 22, 18, 15, 18, 16, 20, 34]
+             "Tiempo ajustado (h)", "Cumple ANS 48 h", "Cumple ANS 24 h", "Inicio medido desde", "Alertas"]
+_WIDTHS = [20, 18, 8, 30, 13, 17, 22, 18, 15, 18, 16, 16, 20, 34]
 _FUENTES = {FUENTE_TRACKING: "Tracking (llegada DS)", FUENTE_BODEGA: "Escaneo bodega"}
 
 
 def construir_excel(guias: list[GuiaTiempoEntrega], desde: date, hasta: date) -> bytes:
     def cumple(g: GuiaTiempoEntrega) -> str:
         return "Sin tracking" if g.cumple is None else ("Sí" if g.cumple else "No")
+
+    def cumple_24h(g: GuiaTiempoEntrega) -> str:
+        return "Pendiente" if g.cumple_24h is None else ("Sí" if g.cumple_24h else "No")
 
     filas = [{
         "Guía": g.serial,
@@ -314,18 +367,32 @@ def construir_excel(guias: list[GuiaTiempoEntrega], desde: date, hasta: date) ->
         "Tiempo real (h)": g.horas_reales,
         "Tiempo ajustado (h)": g.horas_ajustadas,
         "Cumple ANS 48 h": cumple(g),
+        "Cumple ANS 24 h": cumple_24h(g),
         "Inicio medido desde": _FUENTES.get(g.fuente_inicio),
         "Alertas": ", ".join(ALERTAS[a] for a in g.alertas if a != ALERTA_SIN_TRACKING),
     } for g in guias]
     r = resumir(guias)
+    if r.porcentaje_cumple_24h is None:
+        meta_24h = None
+    else:
+        meta_24h = "Sí" if r.porcentaje_cumple_24h >= META_24_PORCENTAJE else "No"
+        if r.pendientes_24h:
+            meta_24h += " (provisional)"
     resumen = [
         {"Indicador": "Guías entregadas", "Valor": r.total},
         {"Indicador": "Con tracking", "Valor": r.con_tracking},
         {"Indicador": "Sin tracking todavía", "Valor": r.sin_tracking},
         {"Indicador": "Medidas (con tracking y datos posibles)", "Valor": r.medidas},
-        {"Indicador": "Cumplen el ANS", "Valor": r.cumplen},
-        {"Indicador": "% que cumple", "Valor": r.porcentaje_cumple},
+        {"Indicador": "Cumplen el ANS de 48 h", "Valor": r.cumplen},
+        {"Indicador": "% que cumple 48 h", "Valor": r.porcentaje_cumple},
         {"Indicador": "% que cumple sin descuento (real ≤ 48 h)", "Valor": r.porcentaje_cumple_sin_descuento},
+        {"Indicador": "Medidas para el ANS de 24 h", "Valor": r.medidas_24h},
+        {"Indicador": "Cumplen el ANS de 24 h", "Valor": r.cumplen_24h},
+        {"Indicador": "% que cumple 24 h", "Valor": r.porcentaje_cumple_24h},
+        {"Indicador": "% que cumple 24 h sin descuento", "Valor": r.porcentaje_cumple_24h_sin_descuento},
+        {"Indicador": "Meta del ANS de 24 h (%)", "Valor": META_24_PORCENTAJE},
+        {"Indicador": "Alcanza la meta de 24 h", "Valor": meta_24h},
+        {"Indicador": "Pendientes de tracking para el ANS de 24 h", "Valor": r.pendientes_24h},
         {"Indicador": "Cumplen en ≤ 2 días sin revisar tracking", "Valor": r.sin_revisar_tracking},
         {"Indicador": "Promedio tiempo real (h)", "Valor": r.promedio_horas_reales},
         {"Indicador": "Mediana tiempo real (h)", "Valor": r.mediana_horas_reales},
@@ -339,14 +406,18 @@ def construir_excel(guias: list[GuiaTiempoEntrega], desde: date, hasta: date) ->
           if a != ALERTA_SIN_TRACKING),
     ]
     titulo = (f"Tiempo de entrega iMile — entregas del {desde.isoformat()} al {hasta.isoformat()} "
-              f"(ANS {ANS_HORAS} h, −{DESCUENTO_HORAS} h por devolución, "
+              f"(ANS {ANS_HORAS} h y {META_24_PORCENTAJE} % en {ANS_24_HORAS} h, −{DESCUENTO_HORAS} h por devolución, "
               f"−{DESCUENTO_REPROGRAMACION_HORAS // 24} días por reprogramación)")
     por_zona = [{
         "Zona": z.zona,
         "Guías": z.total,
         "Medidas": z.medidas,
-        "Cumplen": z.cumplen,
-        "% que cumple": z.porcentaje_cumple,
+        "Cumplen 48 h": z.cumplen,
+        "% que cumple 48 h": z.porcentaje_cumple,
+        "Medidas 24 h": z.medidas_24h,
+        "Cumplen 24 h": z.cumplen_24h,
+        "% que cumple 24 h": z.porcentaje_cumple_24h,
+        "Pendientes 24 h": z.pendientes_24h,
         "Promedio real (h)": z.promedio_horas_reales,
         "Promedio ajustado (h)": z.promedio_horas_ajustadas,
         "P90 ajustado (h)": z.p90_horas_ajustadas,
@@ -357,8 +428,8 @@ def construir_excel(guias: list[GuiaTiempoEntrega], desde: date, hasta: date) ->
     return construir_excel_multi(
         [
             ("Detalle", titulo, _COLUMNAS, filas, _WIDTHS),
-            ("Resumen", titulo, ["Indicador", "Valor"], resumen, [42, 12]),
-            ("Por zona", titulo, columnas_zona, por_zona, [20, 9, 10, 10, 13, 17, 21, 16, 16, 13]),
+            ("Resumen", titulo, ["Indicador", "Valor"], resumen, [42, 18]),
+            ("Por zona", titulo, columnas_zona, por_zona, [20, 9, 10, 13, 18, 13, 13, 18, 16, 17, 21, 16, 16, 13]),
         ],
         formatos={"Tiempo real (h)": "0.00", "Tiempo ajustado (h)": "0.00",
                   "Promedio real (h)": "0.00", "Promedio ajustado (h)": "0.00",
