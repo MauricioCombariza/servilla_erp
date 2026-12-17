@@ -10,8 +10,10 @@ Verifica que:
   6. Calidad de datos: alertas por guía; las de llegada posterior a la entrega no se miden.
   7. Línea base: mediana, percentil 90 y % que cumple sin descuento.
   8. Sin tracking y ≤ 2 días desde el escaneo en bodega (tula o, si no, f_esc a las 00:00):
-     cumple, medida desde la bodega con 0 devoluciones. Con más de 2 días sigue sin tracking.
+     cumple 48 h, medida desde la bodega con 0 devoluciones. Con más de 2 días sigue sin tracking.
   9. Zona: la del despacho (paquetes_despacho) o, si no está, la de la tula; resumen por zona.
+ 10. ANS de 24 h (meta 90 %): mismos descuentos; sin tracking y > 24 h desde la bodega queda
+     pendiente y no cuenta para el %.
 """
 import json
 from datetime import date, datetime, timedelta, timezone
@@ -23,6 +25,7 @@ from app.database import AsyncSessionLocal
 from app.services.tiempo_entrega_service import (
     _percentil,
     calcular,
+    cumple_en_24h,
     detectar_alertas,
     necesita_tracking,
 )
@@ -57,12 +60,15 @@ _GUIAS = {
     "TE-TEST-NEGATIVO": (datetime(2026, 11, 18, 12, 0, tzinfo=_BOG), datetime(2026, 11, 18, 10, 0, tzinfo=_BOG), []),
     # 200 h sin devoluciones → alerta de más de 7 días, pero sí se mide (no cumple)
     "TE-TEST-LARGA": (datetime(2026, 11, 10, 2, 0, tzinfo=_BOG), datetime(2026, 11, 18, 10, 0, tzinfo=_BOG), []),
+    # Tracking sin hora de llegada, 40 h desde la bodega y 1 devolución: se mide desde la
+    # bodega → 16 h ajustadas. Entregada el 25, fuera del rango de las demás pruebas
+    "TE-TEST-SINLLEGADA": (None, datetime(2026, 11, 25, 16, 0, tzinfo=_BOG), _NOV),
     # Entregada fuera del rango
     "TE-TEST-FUERA": (datetime(2026, 11, 1, 8, 0, tzinfo=_BOG), datetime(2026, 11, 2, 8, 0, tzinfo=_BOG), []),
 }
 # f_esc distinto al del día por defecto (2026-11-18)
 _F_ESC = {"TE-TEST-SINTRK": "2026-11-15", "TE-TEST-BODEGA": "2026-11-15", "TE-TEST-FESC": "2026-11-19",
-          "TE-TEST-BODEGA60": "2026-11-19"}
+          "TE-TEST-BODEGA60": "2026-11-19", "TE-TEST-SINLLEGADA": "2026-11-24"}
 # Escaneo en bodega (tula_seriales.fecha_escaneo, zona)
 _TULA = {"TE-TEST-BODEGA": (datetime(2026, 11, 17, 10, 0, tzinfo=_BOG), "TE-SUR"),
          "TE-TEST-BODEGA60": (datetime(2026, 11, 17, 0, 0, tzinfo=_BOG), "TE-SUR")}
@@ -88,6 +94,14 @@ def test_necesita_tracking():
     assert necesita_tracking(entrega - timedelta(hours=48), entrega) is False  # 48 h exactas cumplen
     assert necesita_tracking(entrega - timedelta(hours=48, minutes=1), entrega) is True
     assert necesita_tracking(None, entrega) is None
+
+
+def test_cumple_en_24h():
+    assert cumple_en_24h(24.0, False) is True  # 24 h exactas cumplen
+    assert cumple_en_24h(24.0, True) is True
+    assert cumple_en_24h(24.01, True) is False
+    assert cumple_en_24h(24.01, False) is None  # falta el tracking: pendiente
+    assert cumple_en_24h(None, True) is None
 
 
 def test_detectar_alertas():
@@ -187,6 +201,14 @@ async def test_informe_por_rango(client, auth_headers, guias):
     assert (b60["fuente_inicio"], b60["cumple"], b60["alertas"]) == (None, None, ["sin_tracking"])
     assert por_guia["TE-TEST-1DEV"]["fuente_inicio"] == "tracking"
 
+    # ANS de 24 h: > 24 h sin tracking queda pendiente, aunque cumpla 48 h
+    assert (data["ans_24_horas"], data["meta_24_porcentaje"]) == (24, 90)
+    assert {s.removeprefix("TE-TEST-"): g["cumple_24h"] for s, g in por_guia.items()
+            if s != "TE-TEST-NEGATIVO"} == {
+        "RAPIDA": True, "FESC": True, "NOCHE": True, "MISMODIA": True,
+        "1DEV": False, "LENTA": False, "REPROG": False, "LARGA": False,
+        "BODEGA": None, "BODEGA60": None, "SINTRK": None}
+
     # Zona: despacho primero, si no la de la tula, si no ninguna
     assert por_guia["TE-TEST-RAPIDA"]["zona"] == "TE-NORTE"
     assert por_guia["TE-TEST-BODEGA60"]["zona"] == "TE-NORTE"
@@ -229,11 +251,25 @@ async def test_informe_por_rango(client, auth_headers, guias):
         assert (res["cumplen_sin_descuento"], res["porcentaje_cumple_sin_descuento"]) == (5, 55.6)
         assert res["alertas"] == {"sin_tracking": 2, "negativo": 1, "mas_7_dias": 1, "ajuste_al_piso": 1}
 
+        assert (res["medidas_24h"], res["cumplen_24h"], res["porcentaje_cumple_24h"], res["pendientes_24h"]) \
+            == (8, 4, 50.0, 3)
+        assert res["porcentaje_cumple_24h_sin_descuento"] == 50.0
+        assert [(z["medidas_24h"], z["cumplen_24h"], z["porcentaje_cumple_24h"], z["pendientes_24h"])
+                for z in data["por_zona"][:2]] == [(3, 1, 33.3, 1), (0, 0, None, 1)]
+
         # Por zona: de la peor a la mejor, "Sin zona" al final
         zonas = [(z["zona"], z["total"], z["medidas"], z["cumplen"], z["porcentaje_cumple"], z["sin_tracking"])
                  for z in data["por_zona"]]
         assert zonas[:2] == [("TE-NORTE", 4, 3, 2, 66.7, 1), ("TE-SUR", 1, 1, 1, 100.0, 0)]
         assert zonas[2][0] == "Sin zona" and zonas[2][1] == 7
+
+
+async def test_tracking_sin_llegada_se_mide_desde_la_bodega(client, auth_headers, guias):
+    r = await client.get("/api/tiempo-entrega", params={"desde": "2026-11-25", "hasta": "2026-11-25"},
+                         headers=auth_headers)
+    g = next(g for g in r.json()["guias"] if g["serial"] == "TE-TEST-SINLLEGADA")
+    assert (g["fuente_inicio"], g["devoluciones"], g["horas_reales"], g["horas_ajustadas"]) == ("bodega", 1, 40.0, 16.0)
+    assert (g["cumple"], g["cumple_24h"]) == (True, True)
 
 
 async def test_rango_invertido(client, auth_headers):
@@ -253,6 +289,11 @@ async def test_excel(client, auth_headers, guias):
     libro = load_workbook(io.BytesIO(r.content))
     assert libro.sheetnames == ["Detalle", "Resumen", "Por zona"]
     assert libro["Detalle"].cell(row=3, column=2).value == "Zona"  # fila 1 título, 3 encabezados
+    encabezados = [c.value for c in libro["Detalle"][3]]
+    col = encabezados.index("Cumple ANS 24 h")
+    valores = {f[0].value: f[col].value for f in libro["Detalle"].iter_rows(min_row=4)}
+    assert (valores["TE-TEST-RAPIDA"], valores["TE-TEST-LENTA"], valores["TE-TEST-BODEGA"]) \
+        == ("Sí", "No", "Pendiente")
 
 
 # ── Botón "Consultar tracking pendiente" ─────────────────────────────────────

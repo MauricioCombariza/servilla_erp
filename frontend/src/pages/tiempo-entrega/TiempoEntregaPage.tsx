@@ -7,7 +7,8 @@ import {
 
 const SIN_ZONA = "Sin zona";
 
-type FiltroCumple = "todas" | "cumple" | "no_cumple" | "sin_tracking" | "con_alerta";
+type FiltroCumple = "todas" | "cumple" | "no_cumple" | "sin_tracking" | "con_alerta"
+  | "cumple_24h" | "no_cumple_24h" | "pendiente_24h";
 
 function hoyBogota(): string {
   // en-CA da AAAA-MM-DD
@@ -53,11 +54,18 @@ function porcentaje(v: number | null) {
   return v === null ? "—" : `${v.toLocaleString("es-CO")} %`;
 }
 
-function EtiquetaCumple({ g }: { g: GuiaTiempoEntrega }) {
+function tonoMeta(v: number | null, meta: number) {
+  if (v === null) return "text-gray-500";
+  return v < meta ? "text-red-700" : "text-green-700";
+}
+
+function EtiquetaCumple({ g, cumple, sinDato }: {
+  g: GuiaTiempoEntrega; cumple: boolean | null; sinDato: string;
+}) {
   if (g.alertas.includes("negativo"))
     return <span className="rounded px-1.5 text-xs bg-gray-100 text-gray-500">No se mide</span>;
-  if (g.cumple === null) return <span className="rounded px-1.5 text-xs bg-gray-100 text-gray-500">Sin tracking</span>;
-  return g.cumple
+  if (cumple === null) return <span className="rounded px-1.5 text-xs bg-gray-100 text-gray-500">{sinDato}</span>;
+  return cumple
     ? <span className="rounded px-1.5 text-xs bg-green-100 text-green-800">Sí</span>
     : <span className="rounded px-1.5 text-xs bg-red-100 text-red-800">No</span>;
 }
@@ -116,7 +124,7 @@ function PanelTracking({ desde, hasta, habilitado }: { desde: string; hasta: str
             </span>
           ) : pendientes.data ? (
             n > 0
-              ? <span><b>{n.toLocaleString("es-CO")}</b> guías del rango sin tracking (de más de 2 días desde la bodega).</span>
+              ? <span><b>{n.toLocaleString("es-CO")}</b> guías del rango sin tracking (de más de 24 h desde la bodega).</span>
               : <span>Todas las guías del rango que lo necesitan ya tienen tracking.</span>
           ) : (
             "Calculando guías sin tracking…"
@@ -151,8 +159,8 @@ function PanelTracking({ desde, hasta, habilitado }: { desde: string; hasta: str
   );
 }
 
-function TablaZonas({ zonas, ans, zonaSel, onZona }: {
-  zonas: ResumenZona[]; ans: number; zonaSel: string; onZona: (z: string) => void;
+function TablaZonas({ zonas, ans, ans24, meta24, zonaSel, onZona }: {
+  zonas: ResumenZona[]; ans: number; ans24: number; meta24: number; zonaSel: string; onZona: (z: string) => void;
 }) {
   if (!zonas.length) return null;
   return (
@@ -167,6 +175,7 @@ function TablaZonas({ zonas, ans, zonaSel, onZona }: {
               <th className="text-left px-3 py-2 font-medium">Zona</th>
               <th className="text-right px-3 py-2 font-medium">Guías</th>
               <th className="text-right px-3 py-2 font-medium">Cumplen ({ans} h)</th>
+              <th className="text-right px-3 py-2 font-medium">Cumplen ({ans24} h, meta {meta24} %)</th>
               <th className="text-right px-3 py-2 font-medium">Real prom. (h)</th>
               <th className="text-right px-3 py-2 font-medium">Ajustado prom. (h)</th>
               <th className="text-right px-3 py-2 font-medium">P90 ajustado (h)</th>
@@ -184,6 +193,12 @@ function TablaZonas({ zonas, ans, zonaSel, onZona }: {
                 <td className={`px-3 py-1.5 text-right ${
                   z.porcentaje_cumple !== null && z.porcentaje_cumple < 95 ? "text-red-700" : "text-green-700"}`}>
                   {porcentaje(z.porcentaje_cumple)} <span className="text-xs text-gray-400">({z.cumplen}/{z.medidas})</span>
+                </td>
+                <td className={`px-3 py-1.5 text-right ${tonoMeta(z.porcentaje_cumple_24h, meta24)}`}>
+                  {porcentaje(z.porcentaje_cumple_24h)}{" "}
+                  <span className="text-xs text-gray-400">
+                    ({z.cumplen_24h}/{z.medidas_24h}{z.pendientes_24h ? ` · ${z.pendientes_24h} pend.` : ""})
+                  </span>
                 </td>
                 <td className="px-3 py-1.5 text-right">{horas(z.promedio_horas_reales)}</td>
                 <td className="px-3 py-1.5 text-right">{horas(z.promedio_horas_ajustadas)}</td>
@@ -223,6 +238,9 @@ export function TiempoEntregaPage() {
         (filtro === "cumple" && g.cumple === true) ||
         (filtro === "no_cumple" && g.cumple === false) ||
         (filtro === "sin_tracking" && g.cumple === null) ||
+        (filtro === "cumple_24h" && g.cumple_24h === true && !g.alertas.includes("negativo")) ||
+        (filtro === "no_cumple_24h" && g.cumple_24h === false) ||
+        (filtro === "pendiente_24h" && g.cumple_24h === null) ||
         (filtro === "con_alerta" && alertasRevisar(g).length > 0)) &&
       (!zona || (g.zona ?? SIN_ZONA) === zona) &&
       (!q || g.serial.toUpperCase().includes(q) || (g.mensajero ?? "").toUpperCase().includes(q)),
@@ -258,8 +276,10 @@ export function TiempoEntregaPage() {
             Guías entregadas en el rango (por fecha de entrega). Tiempo real = horas seguidas desde la llegada
             a la estación hasta la entrega. Cumple si el tiempo real menos {data?.descuento_horas ?? 24} h por
             cada devolución ({(data?.descuento_reprogramacion_horas ?? 120) / 24} días si es una reprogramación),
-            sin bajar de 0, es de {data?.ans_horas ?? 48} h o menos. El tracking solo se revisa si pasan más de
-            2 días desde el escaneo en bodega; si no, la guía cumple y se mide desde la bodega.
+            sin bajar de 0, es de {data?.ans_horas ?? 48} h o menos. Segundo ANS: el {data?.meta_24_porcentaje ?? 90} % de las guías
+            en {data?.ans_24_horas ?? 24} h o menos, con los mismos descuentos. El tracking solo se revisa si pasan
+            más de {data?.ans_24_horas ?? 24} h desde el escaneo en bodega; si no, la guía cumple y se mide desde
+            la bodega.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -295,12 +315,20 @@ export function TiempoEntregaPage() {
 
       {data && r && (
         <>
-          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
             <Tarjeta
               titulo={`Cumplen el ANS (${data.ans_horas} h)`}
               valor={porcentaje(r.porcentaje_cumple)}
               detalle={`${r.cumplen} de ${r.medidas} medidas · sin descuento: ${porcentaje(r.porcentaje_cumple_sin_descuento)}`}
               tono={r.porcentaje_cumple !== null && r.porcentaje_cumple < 95 ? "text-red-700" : "text-green-700"}
+            />
+            <Tarjeta
+              titulo={`Cumplen en ${data.ans_24_horas} h (meta ${data.meta_24_porcentaje} %)`}
+              valor={porcentaje(r.porcentaje_cumple_24h)}
+              detalle={`${r.cumplen_24h} de ${r.medidas_24h} medidas · sin descuento: ${
+                porcentaje(r.porcentaje_cumple_24h_sin_descuento)}${
+                r.pendientes_24h ? ` · provisional: ${r.pendientes_24h} pendientes de tracking` : ""}`}
+              tono={tonoMeta(r.porcentaje_cumple_24h, data.meta_24_porcentaje)}
             />
             <Tarjeta titulo="Tiempo real promedio" valor={`${horas(r.promedio_horas_reales)} h`}
                      detalle={`Mediana ${horas(r.mediana_horas_reales)} h · P90 ${horas(r.p90_horas_reales)} h`} />
@@ -325,7 +353,8 @@ export function TiempoEntregaPage() {
             </div>
           )}
 
-          <TablaZonas zonas={data.por_zona ?? []} ans={data.ans_horas} zonaSel={zona} onZona={setZona} />
+          <TablaZonas zonas={data.por_zona ?? []} ans={data.ans_horas} ans24={data.ans_24_horas}
+                      meta24={data.meta_24_porcentaje} zonaSel={zona} onZona={setZona} />
 
           <div className="rounded-lg border bg-white overflow-hidden">
             <div className="flex flex-wrap items-center gap-2 px-4 py-2 border-b bg-gray-50">
@@ -333,8 +362,11 @@ export function TiempoEntregaPage() {
               <select value={filtro} onChange={(e) => setFiltro(e.target.value as FiltroCumple)}
                       className="border rounded px-2 py-1 text-sm">
                 <option value="todas">Todas</option>
-                <option value="cumple">Cumplen</option>
-                <option value="no_cumple">No cumplen</option>
+                <option value="cumple">Cumplen {data.ans_horas} h</option>
+                <option value="no_cumple">No cumplen {data.ans_horas} h</option>
+                <option value="cumple_24h">Cumplen {data.ans_24_horas} h</option>
+                <option value="no_cumple_24h">No cumplen {data.ans_24_horas} h</option>
+                <option value="pendiente_24h">Pendientes {data.ans_24_horas} h</option>
                 <option value="sin_tracking">Sin tracking</option>
                 <option value="con_alerta">Con alertas</option>
               </select>
@@ -358,7 +390,8 @@ export function TiempoEntregaPage() {
                     <th className="text-left px-3 py-2 font-medium">Fecha de entrega</th>
                     <th className="text-right px-3 py-2 font-medium">Tiempo real (h)</th>
                     <th className="text-right px-3 py-2 font-medium">Ajustado (h)</th>
-                    <th className="text-left px-3 py-2 font-medium">Cumple</th>
+                    <th className="text-left px-3 py-2 font-medium">Cumple {data.ans_horas} h</th>
+                    <th className="text-left px-3 py-2 font-medium">Cumple {data.ans_24_horas} h</th>
                     <th className="text-left px-3 py-2 font-medium">Alertas</th>
                   </tr>
                 </thead>
@@ -382,7 +415,7 @@ export function TiempoEntregaPage() {
                         {formatoFechaHora(g.fecha_inicial)}
                         {g.fuente_inicio === "bodega" && (
                           <span className="ml-1 text-xs text-gray-400"
-                                title="≤ 2 días desde el escaneo en bodega: no se revisó el tracking">
+                                title="≤ 2 días desde el escaneo en bodega: medida desde la bodega, sin hora de llegada del tracking">
                             (bodega)
                           </span>
                         )}
@@ -390,14 +423,15 @@ export function TiempoEntregaPage() {
                       <td className="px-3 py-1.5 whitespace-nowrap">{formatoFechaHora(g.fecha_entrega)}</td>
                       <td className="px-3 py-1.5 text-right">{horas(g.horas_reales)}</td>
                       <td className="px-3 py-1.5 text-right">{horas(g.horas_ajustadas)}</td>
-                      <td className="px-3 py-1.5"><EtiquetaCumple g={g} /></td>
+                      <td className="px-3 py-1.5"><EtiquetaCumple g={g} cumple={g.cumple} sinDato="Sin tracking" /></td>
+                      <td className="px-3 py-1.5"><EtiquetaCumple g={g} cumple={g.cumple_24h} sinDato="Pendiente" /></td>
                       <td className="px-3 py-1.5 text-xs text-amber-700">
                         {alertasRevisar(g).map((a) => ETIQUETA_ALERTA[a]).join(", ")}
                       </td>
                     </tr>
                   ))}
                   {filtradas.length === 0 && (
-                    <tr><td colSpan={10} className="px-3 py-6 text-center text-gray-400">
+                    <tr><td colSpan={11} className="px-3 py-6 text-center text-gray-400">
                       No hay guías entregadas en este rango.
                     </td></tr>
                   )}

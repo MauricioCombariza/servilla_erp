@@ -17,7 +17,8 @@ class GuiaTiempoEntregaRow(BaseModel):
     horas_ajustadas: float | None
     cumple: bool | None  # None = falta el tracking para calcularlo
     alertas: list[str]  # calidad de datos: sin_tracking, negativo, mas_7_dias, ajuste_al_piso
-    fuente_inicio: str | None  # "tracking" | "bodega" (≤ 2 días, sin consultar el tracking) | None
+    fuente_inicio: str | None  # "tracking" | "bodega" (≤ 2 días, sin tracking o sin llegada en él) | None
+    cumple_24h: bool | None  # None = pendiente: falta el tracking para saberlo
     zona: str | None  # zona del despacho (o de la tula); None = sin zona
 
 
@@ -42,6 +43,11 @@ class ResumenTiempoEntrega(BaseModel):
     sin_revisar_tracking: int  # ≤ 2 días desde la bodega: cumplen sin consultar el tracking
     porcentaje_cumple_sin_descuento: float | None
     alertas: dict[str, int]
+    medidas_24h: int  # las medidas menos las pendientes de tracking
+    cumplen_24h: int
+    porcentaje_cumple_24h: float | None
+    porcentaje_cumple_24h_sin_descuento: float | None
+    pendientes_24h: int
 
 
 class ResumenZonaTiempoEntrega(BaseModel):
@@ -57,12 +63,18 @@ class ResumenZonaTiempoEntrega(BaseModel):
     p90_horas_ajustadas: float | None
     con_devoluciones: int
     sin_tracking: int
+    medidas_24h: int
+    cumplen_24h: int
+    porcentaje_cumple_24h: float | None
+    pendientes_24h: int
 
 
 class TiempoEntregaResponse(BaseModel):
     desde: date
     hasta: date
     ans_horas: int
+    ans_24_horas: int
+    meta_24_porcentaje: int
     descuento_horas: int
     descuento_reprogramacion_horas: int
     resumen: ResumenTiempoEntrega
@@ -71,7 +83,7 @@ class TiempoEntregaResponse(BaseModel):
 
 
 class TrackingPendientes(BaseModel):
-    pendientes: int  # sin tracking, de más de 2 días desde la bodega y con intentos disponibles
+    pendientes: int  # sin tracking, de más de 24 h desde la bodega y con intentos disponibles
     activo: bool     # IMILE_TRACKING_ACTIVO
 
 

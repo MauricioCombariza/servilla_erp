@@ -7,7 +7,7 @@ Verifica que:
   3. Una guía que iMile no tiene queda como no encontrada.
   4. completar_tracking_pendiente guarda llegada y novedades solo en guías entregadas
      sin tracking, y deja en NULL las que iMile no encontró. No consulta las entregadas en
-     2 días o menos desde la bodega (cumplen con o sin descuento).
+     24 h o menos desde la bodega (cumplen con o sin descuento).
   5. Se mandan los encabezados de la página de seguimiento (resource-code, front-sec y
      hubcode copiados de la página): sin ellos iMile real responde "Unauthorized".
   6. Si iMile está ocupado se espera y se reintenta; si sigue, se detiene la corrida y las
@@ -190,7 +190,7 @@ _GUIAS = {
     "FAKE-TRK-0NOV": datetime(2026, 11, 18, 9, 3, 56, tzinfo=_BOGOTA),    # entregada, sin novedades
     "FAKE-TRK-NOEXISTE": datetime(2026, 11, 18, 10, 0, tzinfo=_BOGOTA),   # entregada, iMile no la tiene
     "FAKE-TRK-SINENTREGA": None,                                          # no entregada: no se consulta
-    "FAKE-TRK-RAPIDA": datetime(2026, 11, 18, 15, 0, tzinfo=_BOGOTA),     # ≤ 2 días: no se consulta
+    "FAKE-TRK-RAPIDA": datetime(2026, 11, 18, 15, 0, tzinfo=_BOGOTA),     # ≤ 24 h: no se consulta
 }
 # Día de escaneo (f_esc): las demás llegaron el 10, más de 2 días antes de la entrega
 _F_ESC = {"FAKE-TRK-RAPIDA": date(2026, 11, 18)}
@@ -328,6 +328,23 @@ async def test_rango_de_fechas_y_avance(sesion, seriales):
     assert _FakeImile.consultas_tracking == ["FAKE-TRK-2NOV"]
     assert resumen.guardadas == 1 and not resumen.en_curso and resumen.terminada
     assert mod.ultima_corrida is resumen and resumen.procesadas == resumen.total
+
+
+async def test_consulta_desde_24_h_y_primero_las_de_mas_de_48(seriales):
+    """La de 24 a 48 h también se consulta (ANS de 24 h), después de las de más de 48 h."""
+    import app.services.imile_tracking as mod
+    async with AsyncSessionLocal() as db:
+        # 39 h desde la bodega; entregada más tarde que las demás del 18
+        await db.execute(text(
+            "UPDATE seriales_gestion SET f_esc = '2026-11-17' WHERE serial = 'FAKE-TRK-RAPIDA'"))
+        # Aunque ya gastó un intento, la de más de 48 h va antes
+        await db.execute(text(
+            "UPDATE seriales_gestion SET tracking_intentos = 1 WHERE serial = 'FAKE-TRK-0NOV'"))
+        await db.commit()
+        pendientes = (await db.execute(mod._PENDIENTES, {"limite": 1000, **mod._params(
+            date(2026, 11, 18), date(2026, 11, 18))})).scalars().all()
+    assert [g for g in pendientes if g.startswith("FAKE-TRK-")] \
+        == ["FAKE-TRK-NOEXISTE", "FAKE-TRK-0NOV", "FAKE-TRK-RAPIDA"]
 
 
 def test_novedades_se_guardan_como_json_legible():
