@@ -103,7 +103,7 @@ def preparar(filas: Sequence[Fila], *, destino: Destino, entidad: str, servicio:
             # Banco: 28 ceros de relleno y los 4 últimos dígitos, que también pueden empezar por 0. En
             # guia8853 quedan 13: arrastre busca ese documento en las órdenes anteriores
             g.datos["documento"] = doc.lstrip("0").zfill(13 if destino == "bcs" else 4)
-        # El Banco ya la manda abreviada y a 65 letras
+        # La del Banco queda como llegó: la abreviada va aparte, en el archivo (ingreso_archivo.armar)
         if destino != "bcs" and (direccion := g.datos.get("direccion")):
             g.datos["direccion"] = abreviar(direccion, ANCHOS[destino].bloquea["direccion"])
         if f.numero in a_mano:
