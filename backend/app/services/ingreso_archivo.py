@@ -10,13 +10,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 
+from app.services.ingreso_direccion import abreviar
 from app.services.ingreso_preparar import Destino, Guia
 
 # (campo, ancho) en el mismo orden de `create table &wcar` de ord_erp.prg
 COLUMNAS = (("tip", 1), ("secuencia", 6), ("serial", 16), ("nombre", 65), ("direccion", 65),
             ("barrio", 35), ("ciudad", 35), ("dpto", 35), ("tipdoc", 2), ("ident", 20), ("tel1", 10),
             ("tel2", 10), ("oficina", 10), ("cod_sec", 10), ("peso", 3), ("valor", 8), ("empresa", 30),
-            ("consecut", 10), ("courrier", 20))
+            ("consecut", 10), ("courrier", 20), ("dir_cor", 65))
 LETRA_DESTINO: dict[Destino, str] = {"general": "G", "bcs": "B", "serial_cliente": "C"}
 
 
@@ -75,5 +76,7 @@ def armar(orden: Orden, guias: Sequence[Guia]) -> bytes:
             cod_sec=g.cod_sec, peso=str(g.peso), valor=f"{float(g.valor):.2f}",
             # Solo Leonisa la lleva (zona y campaña, igual al comentario)
             empresa=orden.comentario if orden.entidad.upper().startswith("LEONISA") else "",
-            consecut=d.get("consecutivo", ""), courrier=g.courrier))
+            consecut=d.get("consecutivo", ""), courrier=g.courrier,
+            # Banco: dirdes1 va abreviada y dir_ori / dir_bcs como llegó. Los demás ya la traen abreviada
+            dir_cor=abreviar(d["direccion"], 65) if orden.destino == "bcs" else ""))
     return ("\r\n".join(lineas) + "\r\n").encode("ascii")

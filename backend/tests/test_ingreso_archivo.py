@@ -1,4 +1,5 @@
 """El archivo que va al SCO. Datos inventados."""
+from dataclasses import replace
 from datetime import UTC, date, datetime
 
 import pytest
@@ -34,6 +35,13 @@ def test_archivo():
     assert c["direccion"].strip() == "2026121508:0520261216202612212601GS0124033"
     assert c["direccion"][29:33] == "2601" and c["direccion"][33:35] == "GS"
     assert (g["nombre"].strip(), g["secuencia"].strip(), g["valor"].strip()) == ("PENA INIGO", "2", "1449.00")
+
+
+def test_banco_manda_la_direccion_de_las_dos_formas():
+    g = _guia(direccion="KR 7 57 A 05")
+    banco = _leer(armar(replace(ORDEN, destino="bcs"), [g]).decode("ascii").split("\r\n")[1])
+    assert (banco["direccion"].strip(), banco["dir_cor"].strip()) == ("KR 7 57 A 05", "CR 7 57A 05")
+    assert _leer(armar(ORDEN, [g]).decode("ascii").split("\r\n")[1])["dir_cor"].strip() == ""
 
 
 def test_no_corta_en_silencio_ni_acepta_errores():
