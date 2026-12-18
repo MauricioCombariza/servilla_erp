@@ -1,12 +1,14 @@
-import { useRef, useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { ArrowRight, CheckCircle2, Download, FileSpreadsheet, Upload } from "lucide-react";
+import { AlertTriangle, ArrowRight, CheckCircle2, Download, FileSpreadsheet, Loader2, Upload } from "lucide-react";
 import {
+  esTarea,
   paquetesDespachoApi,
   type CargaDespachoResult,
   type ColumnasFaltantes,
   type PaqueteSinSector,
+  type TareaCargaDespacho,
 } from "@/api/paquetesDespacho";
 import { FlujoPaquetesNav } from "./FlujoPaquetesNav";
 import { CerrarSesionBoton } from "./CerrarSesionBoton";
@@ -24,6 +26,32 @@ const INTENTOS_SUBIDA = 4;
 const ESPERA_SUBIDA_MS = 120_000;
 
 const esperar = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// Base que solo trae "Waybill No.": se completa con iMile en el servidor y aquí se pregunta
+// el estado. El id se guarda para seguir mostrando el avance si se recarga la página.
+const CLAVE_TAREA = "subirDespacho.tareaImile";
+const CONSULTA_ESTADO_MS = 3000;
+
+function leerTareaGuardada(): string | null {
+  try {
+    return localStorage.getItem(CLAVE_TAREA);
+  } catch {
+    return null;
+  }
+}
+
+function guardarTarea(id: string | null) {
+  try {
+    if (id) localStorage.setItem(CLAVE_TAREA, id);
+    else localStorage.removeItem(CLAVE_TAREA);
+  } catch {
+    // sin localStorage (modo privado): solo no se retoma al recargar
+  }
+}
+
+function esNoEncontrada(e: unknown): boolean {
+  return (e as { response?: { status?: number } })?.response?.status === 404;
+}
 
 function sinRespuesta(e: unknown): boolean {
   return !(e as { response?: unknown })?.response;
@@ -53,6 +81,43 @@ export function SubirDespachoPage() {
   const [resultado, setResultado] = useState<CargaDespachoResult | null>(null);
   const [error, setError] = useState<ErrorCarga | null>(null);
   const [intento, setIntento] = useState(0);
+  const [tareaId, setTareaIdState] = useState<string | null>(leerTareaGuardada);
+
+  function setTareaId(id: string | null) {
+    guardarTarea(id);
+    setTareaIdState(id);
+  }
+
+  const tarea = useQuery({
+    queryKey: ["carga-despacho-imile", tareaId],
+    queryFn: async () => (await paquetesDespachoApi.estadoCarga(tareaId!)).data,
+    enabled: !!tareaId,
+    refetchInterval: CONSULTA_ESTADO_MS,
+    // Sin señal se sigue preguntando; si el servidor ya no conoce la tarea, se para
+    retry: (_n, e) => !esNoEncontrada(e),
+    retryDelay: CONSULTA_ESTADO_MS,
+  });
+
+  useEffect(() => {
+    const t = tarea.data;
+    if (!t || t.tarea_id !== tareaId) return;
+    if (t.estado === "listo" && t.resultado) {
+      setResultado(t.resultado);
+      setError(null);
+      setTareaId(null);
+    } else if (t.estado === "error") {
+      setResultado(null);
+      setError({ mensaje: t.mensaje ?? "No se pudo completar la base con iMile" });
+      setTareaId(null);
+    }
+  }, [tarea.data, tareaId]);
+
+  useEffect(() => {
+    if (tareaId && esNoEncontrada(tarea.error)) {
+      setError(leerError(tarea.error));
+      setTareaId(null);
+    }
+  }, [tarea.error, tareaId]);
 
   const cargar = useMutation({
     mutationFn: async () => {
@@ -67,8 +132,13 @@ export function SubirDespachoPage() {
       }
     },
     onSuccess: (data) => {
-      setResultado(data);
       setError(null);
+      if (esTarea(data)) {
+        setResultado(null);
+        setTareaId(data.tarea_id);
+      } else {
+        setResultado(data);
+      }
     },
     onError: (e) => {
       setResultado(null);
@@ -77,6 +147,7 @@ export function SubirDespachoPage() {
   });
 
   function elegirArchivo(file: File | null) {
+    setTareaId(null);
     setArchivo(file);
     setResultado(null);
     setError(null);
@@ -98,6 +169,7 @@ export function SubirDespachoPage() {
           </div>
           <p className="text-sm text-gray-500 mb-5">
             Elige el Excel que llegó por WhatsApp. Se guarda y se sectoriza para los cruces del escaneo.
+            Si solo trae las guías (Waybill No.), los datos se traen solos de iMile.
           </p>
 
           <input
@@ -136,7 +208,7 @@ export function SubirDespachoPage() {
 
           <button
             type="button"
-            disabled={!archivo || !fEmi || cargar.isPending}
+            disabled={!archivo || !fEmi || cargar.isPending || !!tareaId}
             onClick={() => cargar.mutate()}
             className="w-full inline-flex items-center justify-center gap-2 bg-primary hover:bg-primary-hover text-white font-medium py-3 rounded-lg text-base transition-colors disabled:opacity-40 disabled:cursor-not-allowed mt-5"
           >
@@ -163,14 +235,53 @@ export function SubirDespachoPage() {
           )}
         </div>
 
+        {tareaId && <ProgresoImile tarea={tarea.data?.tarea_id === tareaId ? tarea.data : undefined} sinSenal={tarea.isError} />}
+
         {resultado && <Resultado resultado={resultado} onOtraBase={otraBase} />}
       </div>
     </div>
   );
 }
 
+function ProgresoImile({ tarea, sinSenal }: { tarea?: TareaCargaDespacho; sinSenal: boolean }) {
+  const sectorizando = tarea?.estado === "sectorizando";
+  const total = tarea?.total_seriales ?? 0;
+  const pasos = [
+    { texto: `Consultar en iMile${total ? ` (${total} guías)` : ""}`, hecho: sectorizando, activo: !sectorizando },
+    { texto: "Guardar y sectorizar", hecho: false, activo: sectorizando },
+  ];
+  return (
+    <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6" aria-live="polite">
+      <p className="text-sm font-medium text-gray-900">El archivo solo trae las guías</p>
+      <p className="text-xs text-gray-500 mb-4">
+        Se están trayendo de iMile el nombre, el teléfono y la dirección. Puede tardar un par de minutos;
+        si cierras esta página, al volver sigue el avance.
+      </p>
+      <div className="h-2 w-full overflow-hidden rounded-full bg-gray-100 mb-4">
+        <div className={`h-full rounded-full bg-primary animate-pulse ${sectorizando ? "w-3/4" : "w-1/3"}`} />
+      </div>
+      <ol className="space-y-2 text-sm">
+        {pasos.map((p) => (
+          <li key={p.texto} className={`flex items-center gap-2 ${p.activo || p.hecho ? "text-gray-900" : "text-gray-400"}`}>
+            {p.hecho ? (
+              <CheckCircle2 size={16} className="text-green-600" />
+            ) : p.activo ? (
+              <Loader2 size={16} className="animate-spin text-primary" />
+            ) : (
+              <span className="inline-block h-4 w-4 rounded-full border border-gray-300" />
+            )}
+            {p.texto}
+          </li>
+        ))}
+      </ol>
+      {sinSenal && <p className="text-xs mt-3 text-amber-700">Sin señal: se sigue preguntando…</p>}
+    </div>
+  );
+}
+
 function Resultado({ resultado, onOtraBase }: { resultado: CargaDespachoResult; onOtraBase: () => void }) {
   const pendientes = resultado.sin_sector.length;
+  const noEncontrados = resultado.no_encontrados_imile ?? [];
   return (
     <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
       <div className="flex items-center gap-2 text-green-700 mb-4">
@@ -185,6 +296,16 @@ function Resultado({ resultado, onOtraBase }: { resultado: CargaDespachoResult; 
         <Dato etiqueta="Sin sector" valor={pendientes} alerta={pendientes > 0} />
         <Dato etiqueta="Devoluciones (fuera de zona)" valor={resultado.devoluciones} ancho />
       </dl>
+
+      {noEncontrados.length > 0 && (
+        <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+          <p className="flex items-center gap-2 font-medium">
+            <AlertTriangle size={16} /> iMile no encontró {noEncontrados.length} guía{noEncontrados.length === 1 ? "" : "s"}
+          </p>
+          <p className="text-xs mt-1">No se guardaron. Revísalas en iMile:</p>
+          <p className="text-xs font-mono break-words mt-1">{noEncontrados.join(" · ")}</p>
+        </div>
+      )}
 
       {resultado.devoluciones > 0 && <DescargarDevoluciones fEmi={resultado.f_emi} />}
 

@@ -14,6 +14,23 @@ export interface CargaDespachoResult {
   reemplazados: number;
   sin_sector: PaqueteSinSector[];
   devoluciones: number; // paquetes que no caen en ninguna zona
+  no_encontrados_imile?: string[]; // base de solo seriales: guías que iMile no devolvió
+}
+
+/** Base que solo trae "Waybill No.": el backend la completa con iMile en segundo plano (202) */
+export interface TareaCargaDespacho {
+  tarea_id: string;
+  archivo: string;
+  f_emi: string;
+  estado: "consultando_imile" | "sectorizando" | "listo" | "error";
+  total_seriales: number;
+  consultados: number;
+  mensaje: string | null;
+  resultado: CargaDespachoResult | null;
+}
+
+export function esTarea(d: CargaDespachoResult | TareaCargaDespacho): d is TareaCargaDespacho {
+  return "tarea_id" in d;
 }
 
 /** detail del 400 cuando al Excel le faltan columnas */
@@ -42,11 +59,14 @@ export const paquetesDespachoApi = {
     const form = new FormData();
     form.append("file", file);
     form.append("f_emi", fEmi);
-    return api.post<CargaDespachoResult>("/paquetes-despacho/cargar", form, {
+    return api.post<CargaDespachoResult | TareaCargaDespacho>("/paquetes-despacho/cargar", form, {
       headers: { "Content-Type": "multipart/form-data" },
       timeout,
     });
   },
+
+  estadoCarga: (tareaId: string) =>
+    api.get<TareaCargaDespacho>(`/paquetes-despacho/cargar/${encodeURIComponent(tareaId)}`),
 
   sinSector: (fEmi: string) =>
     api.get<PaqueteDespacho[]>("/paquetes-despacho/", { params: { f_emi: fEmi, solo_sin_sector: true } }),

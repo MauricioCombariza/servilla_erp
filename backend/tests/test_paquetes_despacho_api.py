@@ -281,3 +281,123 @@ async def test_sin_token_se_rechaza(client):
     app.dependency_overrides.pop(router_module._auth.dependency, None)
     r = await client.get(f"{URL}/", params={"f_emi": F_EMI.isoformat()})
     assert r.status_code in (401, 403)
+
+
+# ── Base que solo trae seriales (DESPACHO SERVILLA): se completa con iMile ───────────
+
+# Columnas de escaneo de iMile, como DESPACHO SERVILLA 1712.xlsx (sin destinatario)
+COLUMNAS_SOLO_SERIAL = ["Waybill No.", "Scan No.", "Scan No. Type", "Vehicle ID", "Consignee City", "Scan Time"]
+
+
+def _solo_seriales(seriales: list[str]) -> bytes:
+    return _excel(COLUMNAS_SOLO_SERIAL, [[s, "2612162654601", "Bag", "BGNB1", "LOCALIDAD X", "2026-12-17"]
+                                         for s in seriales])
+
+
+async def _esperar_tarea(client, tarea_id: str) -> dict:
+    import asyncio
+    for _ in range(100):
+        r = await client.get(f"{URL}/cargar/{tarea_id}")
+        assert r.status_code == 200, r.text
+        if r.json()["estado"] in ("listo", "error"):
+            return r.json()
+        await asyncio.sleep(0.05)
+    raise AssertionError("la tarea no terminó")
+
+
+@pytest.fixture
+def imile_falso(monkeypatch):
+    """Reemplaza la consulta a iMile: devuelve los datos de `datos` y anota lo pedido."""
+    from app.services import carga_despacho_imile
+    from app.services.paquetes_despacho_service import PaqueteEntrada
+
+    estado = {"datos": {}, "pedidos": [], "error": None}
+
+    async def consultar(seriales, avance):
+        estado["pedidos"].append(list(seriales))
+        if estado["error"]:
+            raise estado["error"]
+        avance(len(seriales))
+        return [PaqueteEntrada(serial=s, nombre=n, telefono=t, direccion=d)
+                for s, (n, t, d) in estado["datos"].items() if s in seriales]
+
+    original = carga_despacho_imile.iniciar
+    monkeypatch.setattr(carga_despacho_imile, "iniciar",
+                        lambda archivo, f_emi, seriales: original(archivo, f_emi, seriales, consultar))
+    carga_despacho_imile._tareas.clear()
+    yield estado
+    carga_despacho_imile._tareas.clear()
+
+
+async def test_base_solo_seriales_se_completa_con_imile(client, imile_falso):
+    imile_falso["datos"] = {
+        f"{PREFIJO}1": ("Ana", "3001112233", "CR 20 # 66-15"),
+        f"{PREFIJO}2": ("Luis", "3004445566", "direccion rara"),
+    }
+    r = await _cargar(client, _solo_seriales([f"{PREFIJO}1", f"{PREFIJO}2", f"{PREFIJO}9", f"{PREFIJO}1"]),
+                      nombre="DESPACHO SERVILLA 1712.xlsx")
+
+    assert r.status_code == 202, r.text
+    tarea = r.json()
+    assert tarea["total_seriales"] == 3  # sin repetidos
+    assert imile_falso["pedidos"] or tarea["estado"] == "consultando_imile"
+
+    fin = await _esperar_tarea(client, tarea["tarea_id"])
+    assert fin["estado"] == "listo", fin
+    res = fin["resultado"]
+    assert (res["total"], res["creados"]) == (2, 2)
+    assert res["no_encontrados_imile"] == [f"{PREFIJO}9"]
+    assert res["sin_sector"] == [{"serial": f"{PREFIJO}2", "direccion": "direccion rara"}]
+    assert res["archivo"] == "DESPACHO SERVILLA 1712.xlsx"
+
+    async with AsyncSessionLocal() as db:
+        from sqlalchemy import select
+        p = (await db.execute(select(PaqueteDespacho).where(PaqueteDespacho.serial == f"{PREFIJO}1"))).scalar_one()
+        assert (p.nombre, p.telefono, p.direccion, p.f_emi) == ("Ana", "3001112233", "CR 20 # 66-15", F_EMI)
+
+
+async def test_subir_la_misma_base_otra_vez_reusa_la_tarea(client, imile_falso):
+    imile_falso["datos"] = {f"{PREFIJO}1": ("Ana", "3001112233", "CR 20 # 66-15")}
+    contenido = _solo_seriales([f"{PREFIJO}1"])
+    primera = (await _cargar(client, contenido)).json()
+    await _esperar_tarea(client, primera["tarea_id"])
+    segunda = (await _cargar(client, contenido)).json()
+
+    assert segunda["tarea_id"] == primera["tarea_id"]
+    assert len(imile_falso["pedidos"]) == 1
+
+
+async def test_si_imile_falla_pide_subir_el_informe(client, imile_falso):
+    from app.services.imile_sesion import ImileLoginError
+    imile_falso["error"] = ImileLoginError("No se pudo iniciar sesión en iMile")
+
+    r = await _cargar(client, _solo_seriales([f"{PREFIJO}1"]))
+    fin = await _esperar_tarea(client, r.json()["tarea_id"])
+
+    assert fin["estado"] == "error"
+    assert "Consulta de la Carta central de porte" in fin["mensaje"]
+    assert "iniciar sesión" in fin["mensaje"]
+
+
+async def test_si_imile_no_encuentra_ninguna_guia_es_error(client, imile_falso):
+    r = await _cargar(client, _solo_seriales([f"{PREFIJO}1"]))
+    fin = await _esperar_tarea(client, r.json()["tarea_id"])
+
+    assert fin["estado"] == "error"
+    assert "ninguna" in fin["mensaje"]
+
+
+async def test_consulta_imile_apagada_rechaza_con_aviso(client, imile_falso, monkeypatch):
+    from app.config import settings
+    monkeypatch.setattr(settings, "imile_consulta_central_activa", False)
+
+    r = await _cargar(client, _solo_seriales([f"{PREFIJO}1"]))
+
+    assert r.status_code == 400
+    assert "Consulta de la Carta central de porte" in r.json()["detail"]
+    assert imile_falso["pedidos"] == []
+
+
+async def test_tarea_desconocida_da_404(client):
+    r = await client.get(f"{URL}/cargar/no-existe")
+    assert r.status_code == 404

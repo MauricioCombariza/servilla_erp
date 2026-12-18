@@ -82,6 +82,9 @@ class Settings(BaseSettings):
     # Asignación de los paquetes del mensajero en iMile (Paso 3.3, "Asignar repartidor").
     # Solo corre cuando alguien presiona "Asignar en iMile".
     imile_asignacion_activa: bool = True
+    # Base de despacho que solo trae "Waybill No.": nombre, teléfono y dirección se traen de
+    # la consulta central de iMile (imile_consulta_central.py). Solo lectura.
+    imile_consulta_central_activa: bool = True
     # Graba UNA descarga real de tula en iMile al abrir la primera tula (imile_descarga_grabacion.py)
     imile_grabar_descarga: bool = False
     # Consulta del tracking de cada guía entregada después de cargar el informe Delivered
