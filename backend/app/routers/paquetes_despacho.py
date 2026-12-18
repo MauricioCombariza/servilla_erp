@@ -3,18 +3,20 @@ from datetime import date
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import require_page
+from app.config import settings
 from app.database import get_db
 from app.schemas.paquetes_despacho import (
     CargaDespachoResult,
     CorregirDireccionRequest,
     DestinoPaquete,
     PaqueteDespachoRead,
-    PaqueteSinSector,
+    TareaCargaDespacho,
 )
+from app.services import carga_despacho_imile
 from app.services.excel_utils import XLSX_MEDIA_TYPE
 from app.services.paquetes_despacho_service import (
     ColumnasFaltantesError,
@@ -25,6 +27,7 @@ from app.services.paquetes_despacho_service import (
     exportar_excel,
     guardar_paquetes,
     leer_excel_despacho,
+    leer_seriales_despacho,
     listar_paquetes,
 )
 
@@ -59,6 +62,17 @@ async def cargar(
     try:
         paquetes = leer_excel_despacho(contenido)
     except ColumnasFaltantesError as e:
+        # Base que solo trae "Waybill No.": el resto se trae de iMile en segundo plano (202)
+        seriales = leer_seriales_despacho(contenido)
+        if seriales:
+            if not settings.imile_consulta_central_activa:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Este archivo solo trae las guías y la consulta en iMile está apagada. "
+                    + carga_despacho_imile.AVISO_SUBIR_INFORME,
+                )
+            tarea = carga_despacho_imile.iniciar(nombre, f_emi, seriales)
+            return JSONResponse(status_code=202, content=tarea.model_dump(mode="json"))
         raise HTTPException(
             status_code=400,
             detail={
@@ -71,19 +85,19 @@ async def cargar(
         raise HTTPException(status_code=400, detail=str(e))
 
     resultado = await guardar_paquetes(db, paquetes, f_emi)
-    direccion_por_serial = {(p.serial or "").strip(): p.direccion for p in paquetes}
-    return CargaDespachoResult(
-        archivo=nombre,
-        f_emi=f_emi,
-        total=resultado.total,
-        creados=resultado.creados,
-        reemplazados=resultado.reemplazados,
-        sin_sector=[
-            PaqueteSinSector(serial=s, direccion=direccion_por_serial.get(s))
-            for s in resultado.seriales_sin_sector
-        ],
-        devoluciones=len(resultado.seriales_devolucion),
-    )
+    return carga_despacho_imile.armar_resultado(nombre, f_emi, paquetes, resultado)
+
+
+@router.get("/cargar/{tarea_id}", response_model=TareaCargaDespacho)
+async def estado_carga(tarea_id: str, _=_auth):
+    """Estado de una carga que se está completando con iMile (POST /cargar respondió 202)."""
+    tarea = carga_despacho_imile.obtener(tarea_id)
+    if tarea is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Esa carga ya no está (el servidor se reinició). Vuelve a subir la base.",
+        )
+    return tarea
 
 
 @router.get("/", response_model=list[PaqueteDespachoRead])

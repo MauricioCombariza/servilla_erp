@@ -27,6 +27,11 @@ necesita de ds.imile.com, sin tocar el iMile real.
   > 0, responden "Invalid access token" mientras no se vuelva a iniciar sesión.
 - #/DSOperation/WaybillManagement/dsTrackQuery: al abrirse, la página hace un pedido
   con front-sec / hubcode (como las páginas de iMile real).
+- #/DSOperation/DSWaybillManagementNew/CentralWaybillQuery + POST
+  /saastms/v1/biz/waybillInfo/searchWaybill (consulta central, 2026-12-18): devuelve las
+  guías de CONSULTA_CENTRAL que se pidieron en waybillNos, paginadas con currentPage /
+  showCount. Sin resource-code CentralWaybillQuery y el front-sec del usuario responde
+  "Unauthorized data access". Cada consulta queda en `consultas_central`.
 """
 import json
 import threading
@@ -67,6 +72,17 @@ def _evento(content: str, time: str, track_type: str = "", stage: int | None = 1
     return {"content": content, "trackStage": stage, "trackStageTx": "En Proceso de Reparto",
             "time": time, "trackType": track_type}
 
+
+# Consulta central (searchWaybill): mismos campos que iMile real, datos inventados
+CONSULTA_CENTRAL = {
+    w: {"waybillNo": w, "consigneeContact": n, "consigneePhone": t, "consigneeAddress": d,
+        "consigneeCity": "LOCALIDAD BARRIOS UNIDOS", "stageStatus": "En Proceso de Reparto"}
+    for w, n, t, d in [
+        ("FAKE-CC-1", "Ana Prueba", "573000000001", "CR 20 # 66-15"),
+        ("FAKE-CC-2", "Luis Prueba", "573000000002", "calle 95 # 49-22 clinica del pie y spa"),
+        ("FAKE-CC-3", "Eva Prueba", "573000000003", "direccion rara"),
+    ]
+}
 
 _PRUEBA = "<div class='viewPic' data-pic='lms/app/re_driver/img/problem/x.png,'>【View Proof】</div>"
 # Tracking de guías (copiado de iMile real, guía 6110626411459, sin nombres ni teléfonos).
@@ -204,6 +220,13 @@ function renderDescarga(c) {
 }
 function render() {
   const c = document.getElementById("contenido");
+  if (location.hash.includes("CentralWaybillQuery")) {
+    c.innerHTML = '<h2>Consulta de la Carta central de porte</h2>';
+    fetch("/saastms/base/customize/getFields", {method: "POST", body: "{}", headers: {
+      "Content-Type": "application/json", "front-sec": FRONT_SEC, "hubcode": HUBCODE,
+      "lang": "es_MX", "sys-name": "DS", "sys-portal": "DS", "resource-code": "CentralWaybillQuery"}});
+    return;
+  }
   if (location.hash.includes("dsTrackQuery")) {
     c.innerHTML = '<h2>Consulta de seguimiento</h2>';
     fetch("/saastms/v1/base/menu/list", {method: "POST", body: "{}", headers: {
@@ -242,6 +265,7 @@ class _FakeImile(BaseHTTPRequestHandler):
     encabezados_tracking: ClassVar[list[dict]] = []
     ocupado_proximas: ClassVar[int] = 0  # tantas consultas de tracking responden "busy"
     token_vencido_proximas: ClassVar[int] = 0  # tantas responden "Invalid access token"
+    consultas_central: ClassVar[list[dict]] = []  # cuerpo de cada POST a .../searchWaybill
 
     def do_GET(self):  # nombre fijo de http.server
         cuerpo = LOGIN_HTML if self.path.startswith("/login") else HOME_HTML.replace(
@@ -274,6 +298,19 @@ class _FakeImile(BaseHTTPRequestHandler):
                 "results": pagina, "pagination": {"currentPage": num, "pageSize": tam, "totalResult": len(filas)}}})
         if "/bizAssignDaScan/submit" in self.path:
             return self._asignar(datos)
+        if "/saastms/base/customize/getFields" in self.path:
+            return self._json({"status": "success", "resultObject": []})
+        if "/saastms/v1/biz/waybillInfo/searchWaybill" in self.path:
+            self.consultas_central.append(datos)
+            if (self.headers.get("resource-code") != "CentralWaybillQuery"
+                    or self.headers.get("front-sec") != FRONT_SEC):
+                return self._json({"status": "failure", "resultCode": "", "message": NO_AUTORIZADO})
+            filas = [CONSULTA_CENTRAL[w] for w in datos.get("waybillNos", []) if w in CONSULTA_CENTRAL]
+            tam, num = int(datos.get("showCount", 20)), int(datos.get("currentPage", 1))
+            return self._json({"status": "success", "resultCode": "", "message": "Successful operation!",
+                               "resultObject": {"results": filas[(num - 1) * tam:num * tam], "pagination": {
+                                   "showCount": tam, "currentPage": num, "totalResult": len(filas),
+                                   "totalPage": max(1, -(-len(filas) // tam))}}})
         if "/saastms/v1/base/menu/list" in self.path:
             return self._json({"status": "success", "resultObject": []})
         if "/saastms/v1/biz/track/query" in self.path:

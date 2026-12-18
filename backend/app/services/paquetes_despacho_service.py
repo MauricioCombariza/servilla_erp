@@ -169,6 +169,34 @@ def leer_excel_despacho(contenido: bytes) -> list[PaqueteEntrada]:
     ]
 
 
+# Base de despacho que solo trae el serial (DESPACHO SERVILLA 1712.xlsx: columnas de escaneo
+# de iMile, "Waybill No.", "Scan No.", "Vehicle ID"..., sin destinatario). Los datos del
+# destinatario se traen de la consulta central de iMile (imile_consulta_central.py).
+ALIASES_SOLO_SERIAL = ["Waybill No.", "Waybill No", *COL_ALIASES["serial"]]
+
+
+def leer_seriales_despacho(contenido: bytes) -> list[str] | None:
+    """Seriales de un Excel que trae la guía y ninguna columna del destinatario (nombre,
+    teléfono ni dirección). None si el archivo no es de ese tipo: sin columna de guía, o con
+    alguna del destinatario (ahí se le dice qué columnas le faltan)."""
+    try:
+        df = pd.read_excel(io.BytesIO(contenido), engine="openpyxl", dtype=str)
+    except Exception:  # noqa: BLE001 - ilegible: lo reporta leer_excel_despacho
+        return None
+    columnas = [str(c).strip() for c in df.columns]
+    df.columns = columnas
+    col_serial = next((a for a in ALIASES_SOLO_SERIAL if a in columnas), None)
+    if col_serial is None:
+        return None
+    trae_destinatario = any(
+        a in columnas for c in ("nombre", "telefono", "direccion") for a in COL_ALIASES[c]
+    )
+    if trae_destinatario:
+        return None
+    seriales = (_texto(v) for v in df[col_serial].tolist() if isinstance(v, str))
+    return list(dict.fromkeys(s for s in seriales if s))
+
+
 # ========== CONSULTA, CORRECCIÓN Y EXPORTACIÓN ==========
 
 AVISO_NO_ESTA = "No está en la tabla"

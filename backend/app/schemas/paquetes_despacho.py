@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -32,6 +33,20 @@ class CargaDespachoResult(BaseModel):
     reemplazados: int
     sin_sector: list[PaqueteSinSector]
     devoluciones: int  # paquetes que no caen en ninguna zona específica
+    # Base que solo traía seriales: guías que iMile no devolvió en la consulta central
+    no_encontrados_imile: list[str] = []
+
+
+class TareaCargaDespacho(BaseModel):
+    """Carga de una base que solo trae seriales: se completa con iMile en segundo plano."""
+    tarea_id: str
+    archivo: str
+    f_emi: date
+    estado: Literal["consultando_imile", "sectorizando", "listo", "error"]
+    total_seriales: int
+    consultados: int = 0
+    mensaje: str | None = None
+    resultado: CargaDespachoResult | None = None
 
 
 class CorregirDireccionRequest(BaseModel):

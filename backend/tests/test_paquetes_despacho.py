@@ -114,3 +114,40 @@ async def test_estado_solo_acepta_sin_gestion_o_danado(db):
             update(PaqueteDespacho).where(PaqueteDespacho.serial == f"{PREFIJO}1").values(estado="entregado")
         )
         await db.commit()
+
+
+# ── Detección de la base que solo trae seriales ──────────────────────────────────
+
+def _xlsx(columnas, filas) -> bytes:
+    import io
+
+    import openpyxl
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(columnas)
+    for f in filas:
+        ws.append(f)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def test_detecta_base_de_escaneo_con_solo_waybill_no():
+    from app.services.paquetes_despacho_service import leer_seriales_despacho
+    contenido = _xlsx(["Waybill No.", "Scan No.", "Vehicle ID", "Consignee City"], [
+        ["6112026408225", "2612162654601", "BGNB1", "LOCALIDAD ENGATIVA"],
+        [" 6112026128520 ", "2612162654601", "BGNB1", "X"],
+        ["6112026408225", "2612162654601", "BGNB1", "X"],  # repetido
+        [None, "x", "y", "z"],
+    ])
+    assert leer_seriales_despacho(contenido) == ["6112026408225", "6112026128520"]
+
+
+@pytest.mark.parametrize("columnas", [
+    ["Número de Guía", "El nombre del destinatario", "Teléfono entrante", "Dirección detallada del destinatario"],
+    ["Waybill number", "Address2"],  # trae algo del destinatario: se le dice qué le falta
+    ["Scan No.", "Vehicle ID"],  # sin guía
+])
+def test_no_es_base_de_solo_seriales(columnas):
+    from app.services.paquetes_despacho_service import leer_seriales_despacho
+    assert leer_seriales_despacho(_xlsx(columnas, [["1"] * len(columnas)])) is None
