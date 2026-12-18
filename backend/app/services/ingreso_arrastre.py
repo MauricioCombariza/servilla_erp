@@ -8,7 +8,8 @@ arr_erp responde RECHAZADO y aquí no cuenta como error de la orden.
 """
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+import re
+from collections.abc import Collection, Mapping, Sequence
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -16,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.services import cifrado_s6
 from app.services import ingreso_reglas as reglas
 from app.services.dirnum_service import calcular_fila
+from app.services.ingreso_direccion import abreviar
 from app.services.sector_sobres import corregir_con_historial, dir_num_sco
 
 
@@ -23,9 +25,49 @@ class NoSePuede(ValueError):
     """El mensaje se muestra tal cual en pantalla."""
 
 
-def dir_num(direccion: str, ciudad: str, conocidas: Collection[str] = ()) -> str:
-    """18 dígitos, o vacío si la dirección no se entiende. En Bogotá, la misma con la que se puso el sector."""
-    d = dir_num_sco(direccion) or calcular_fila("", direccion).dir_num
+MESES_ANTERIORES = 12
+
+
+def clave(direccion: str | None) -> str:
+    """La dirección como se compara con dirdes1 de guías anteriores: mayúsculas y un solo espacio."""
+    return re.sub(r"\s+", " ", (direccion or "").upper()).strip()
+
+
+def _calculado(direccion: str) -> str:
+    return dir_num_sco(direccion) or calcular_fila("", direccion).dir_num or ""
+
+
+async def anteriores(c: AsyncConnection, direcciones: Sequence[str]) -> dict[str, str]:
+    """Para las direcciones que no se entienden (AV 1 DE MAYO …): el dir_num que les puso el SCO cuando la
+    misma dirección llegó antes. Se busca como llegó y abreviada, que es como queda en dirdes1."""
+    buscar: dict[str, str] = {}
+    for d in direcciones:
+        if d and len(_calculado(d)) != 18:
+            for forma in (d, abreviar(d, 65)):
+                buscar.setdefault(clave(forma), clave(d))
+    if not buscar:
+        return {}
+    filas = await c.execute(text("""
+        SELECT upper(regexp_replace(btrim(dirdes1), '\\s+', ' ', 'g')) AS d, btrim(dir_num) AS n, count(*) AS veces
+          FROM operacion.guias
+         WHERE upper(regexp_replace(btrim(dirdes1), '\\s+', ' ', 'g')) = ANY(CAST(:d AS text[]))
+           AND btrim(dir_num) ~ '^[0-9]{18}$'
+           AND f_emi > current_date - make_interval(months => :m)
+         GROUP BY 1, 2 ORDER BY veces DESC, n
+    """), {"d": sorted(buscar), "m": MESES_ANTERIORES})
+    salida: dict[str, str] = {}
+    for f in filas:
+        salida.setdefault(buscar[f.d], f.n)
+    return salida
+
+
+def dir_num(direccion: str, ciudad: str, conocidas: Collection[str] = (),
+            antes: Mapping[str, str] | None = None) -> str:
+    """18 dígitos, o vacío si la dirección no se entiende. En Bogotá, la misma con la que se puso el sector.
+    `antes`: de `anteriores`, para las que no se entienden pero ya llegaron."""
+    d = _calculado(direccion)
+    if len(d) != 18 and antes and reglas.es_bogota(ciudad):
+        d = antes.get(clave(direccion), d)
     if d and (reglas.es_bogota(ciudad) or reglas.clave_municipio(ciudad) == "FONTIBON"):
         d = corregir_con_historial(d, set(conocidas))
     return d if len(d) == 18 and d.isdigit() else ""
@@ -73,14 +115,17 @@ async def pedir(c: AsyncConnection, ingreso: int, *, conocidas, llaves: cifrado_
     """), {"i": ingreso, "llave": llaves.cifrado})).all()
     if len(filas) != o.guias:
         raise NoSePuede("No están todas las guías de la orden en el ERP: corre arrastre en el SCO")
-    vistas = await conocidas(c, [f.direccion for f in filas if reglas.es_bogota(f.ciudad)])
-    numeros = [dir_num(f.direccion, f.ciudad, vistas) for f in filas]
+    bogota = [f.direccion for f in filas if reglas.es_bogota(f.ciudad)]
+    vistas = await conocidas(c, bogota)
+    antes = await anteriores(c, bogota)
+    numeros = [dir_num(f.direccion, f.ciudad, vistas, antes) for f in filas]
     return await enviar(c, ingreso, armar(o.orden, o.historico, o.prueba, numeros),
                         llave_salida=llave_salida, usuario_id=usuario_id)
 
 
 def estado(salida: int | None, entregado: bool, linea: str | None) -> tuple[str | None, str | None]:
-    """(estado, mensaje) del último envío. 'OK|124036|1|0|0|…' → guías, devoluciones y sin número."""
+    """(estado, mensaje) del último envío. 'OK|124036|1|0|0|…' → guías, devoluciones y sin número ni sector
+    (arr_erp ya no las devuelve: quedan sin sector)."""
     if salida is None:
         return None, None
     if linea is None:
@@ -90,5 +135,5 @@ def estado(salida: int | None, entregado: bool, linea: str | None) -> tuple[str 
         return "error", p[5] or p[0]
     partes = [f"{p[3]} marcadas como devolución"] if p[3] not in ("", "0") else []
     if p[4] not in ("", "0"):
-        partes.append(f"{p[4]} sin número de dirección")
+        partes.append(f"{p[4]} sin número de dirección ni sector: ponérselo antes de imprimir")
     return "hecho", ", ".join(partes) or None

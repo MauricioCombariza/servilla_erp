@@ -23,6 +23,11 @@ def test_dir_num():
     assert dir_num("CL 11 21 31", "BOGOTA D.C.", {sur}) == sur  # solo ha llegado como SUR
     assert dir_num("CL 11 21 31", "CALI", {sur}) == norte
     assert dir_num("CONJUNTO LOS PINOS", "BOGOTA") == ""
+    # La que no se entiende toma el número con que llegó antes, solo en Bogotá
+    antes = {"AV 1 DE MAYO 52 34 SUR": "211111111111111111"}
+    assert dir_num("AV 1 DE MAYO  52 34 sur", "BOGOTA", (), antes) == "211111111111111111"
+    assert dir_num("AV 1 DE MAYO 52 34 SUR", "CALI", (), antes) == ""
+    assert dir_num("CL 11 21 31", "BOGOTA", (), {"CL 11 21 31": "211111111111111111"}) == norte
 
 
 @pytest.mark.parametrize("args,esperado", [
@@ -30,7 +35,7 @@ def test_dir_num():
     ((1, False, None), ("en_cola", None)),
     ((1, True, None), ("en_sco", None)),
     ((1, True, "OK|124036|1|0|0|Arrastre hecho"), ("hecho", None)),
-    ((1, True, "OK|124036|90|3|1|"), ("hecho", "3 marcadas como devolución, 1 sin número de dirección")),
+    ((1, True, "OK|124036|90|3|1|"), ("hecho", "3 marcadas como devolución, 1 sin número de dirección ni sector: ponérselo antes de imprimir")),
     ((1, True, "ERROR|124036|0|0|0|Linea 5: x"), ("error", "Linea 5: x")),
     ((1, True, "RECHAZADO|1|0|0|0|no existe"), ("error", "no existe"))])
 def test_estado(args, esperado):
@@ -100,3 +105,31 @@ async def test_anular_tambien_quita_el_arrastre(api, monkeypatch):
     i = (await crear(api)).json()["id"]
     assert (await client.post(f"/api/ingreso-ordenes/{i}/anular", headers=cab)).status_code == 204
     assert not await db.scalar(text("SELECT count(*) FROM puente.arrastre_salida WHERE ingreso_id = :i"), {"i": i})
+
+
+async def test_direccion_que_no_se_entiende_toma_el_numero_anterior(api, monkeypatch):
+    monkeypatch.setattr(settings, "ingreso_arrastre", True)
+    _, _, db = api
+    n = "211111111111111111"
+    await db.execute(text("""INSERT INTO operacion.guias (serial, tabla_legacy, recno_legacy, hash_legacy, dirdes1, dir_num, f_emi)
+                             VALUES ('9900000001', 'guia8853', 1, 1, 'AV 1 DE MAYO 52 34  SUR', :n, current_date),
+                                    ('9900000002', 'guia8853', 2, 2, 'AV 1 DE MAYO 52 34 SUR', '', current_date)"""),
+                     {"n": n})
+    r = await crear(api, filas=filas({"direccion": "AV 1 DE MAYO 52 34 SUR"}, {"direccion": "AV 1 DE MAYO 99 99 SUR"}))
+    archivo = await db.scalar(text("SELECT pgp_sym_decrypt_bytea(archivo_c, :k) FROM puente.arrastre_salida"
+                                   " WHERE ingreso_id = :i"), {"k": LLAVE, "i": r.json()["id"]})
+    assert [x.split() for x in archivo.decode().splitlines()][1:] == [["G1", n], ["G2"]]
+
+
+async def test_revisar_pone_el_sector_con_que_llego_antes(api):
+    client, cab, db = api
+    n = dir_num_sco("CL 10 20 30 SUR")
+    await db.execute(text("""INSERT INTO operacion.guias (serial, tabla_legacy, recno_legacy, hash_legacy, dirdes1, dir_num, f_emi)
+                             VALUES ('9900000003', 'guia8853', 3, 3, 'AV 1 DE MAYO 52 34 SUR', :n, current_date)"""),
+                     {"n": n})
+    pedir = {"destino": "general", "filas": filas({"direccion": "AV 1 DE MAYO 52 34 SUR"},
+                                                   {"direccion": "AV 1 DE MAYO 99 99 SUR"},
+                                                   {"direccion": "CL 10 20 30 SUR"})}
+    g = (await client.post("/api/ingreso-ordenes/revisar", headers=cab, json=pedir)).json()["guias"]
+    assert g[0]["cod_sec"] == g[2]["cod_sec"] != "" and "llegó antes" in g[0]["avisos"][0]
+    assert g[1]["cod_sec"] == "" and "falta el sector" in g[1]["avisos"][0]
