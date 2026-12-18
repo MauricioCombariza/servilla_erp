@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from app.services import ingreso_reglas as reglas
+from app.services.ingreso_arrastre import clave
 from app.services.ingreso_direccion import abreviar
 from app.services.ingreso_importador import Fila
 from app.services.sector_sobres import corregir_con_historial, dir_num_sco, sector_dir_num
@@ -55,11 +56,15 @@ class Guia:
 
 
 def _sector(datos: Mapping[str, str], destino: Destino, cundinamarca: Mapping[str, str],
-            conocidas: set[str]) -> tuple[str, str | None]:
-    """(sector, aviso)."""
+            conocidas: set[str], antes: Mapping[str, str]) -> tuple[str, str | None]:
+    """(sector, aviso). `antes`: dir_num de las direcciones que no se entienden pero ya llegaron."""
     ciudad, dpto = datos.get("ciudad", ""), datos.get("departamento", "")
     if reglas.es_bogota(ciudad) or reglas.clave_municipio(ciudad) == "FONTIBON":
         leida = dir_num_sco(datos.get("direccion"))
+        if leida is None and reglas.es_bogota(ciudad) and (anterior := antes.get(clave(datos.get("direccion")))):
+            sector = sector_dir_num(anterior) or ""
+            return sector, ("no se pudo leer la dirección: se tomó el sector con que llegó antes" if sector
+                            else "la dirección no está en ningún sector: falta el sector")
         if leida is None:
             return "", "no se pudo leer la dirección: falta el sector"
         dir_num = corregir_con_historial(leida, conocidas)
@@ -90,6 +95,7 @@ def _anchos(g: Guia, anchos: Anchos) -> None:
 def preparar(filas: Sequence[Fila], *, destino: Destino, entidad: str, servicio: str,
              tarifas: Sequence[reglas.Tarifa], cundinamarca: Mapping[str, str],
              seriales_usados: Collection[str] = (), conocidas: Collection[str] = (),
+             antes: Mapping[str, str] | None = None,
              sectores: Mapping[int, str] | None = None) -> list[Guia]:
     """`conocidas`: dir_num de guías anteriores (corregir_con_historial). `sectores`: los puestos a mano,
     por número de fila. `seriales_usados`: los del cliente que ya están en el histórico o en otro ingreso.
@@ -109,7 +115,7 @@ def preparar(filas: Sequence[Fila], *, destino: Destino, entidad: str, servicio:
         if f.numero in a_mano:
             g.cod_sec, aviso = a_mano[f.numero], None
         else:
-            g.cod_sec, aviso = _sector(g.datos, destino, cundinamarca, vistas)
+            g.cod_sec, aviso = _sector(g.datos, destino, cundinamarca, vistas, antes or {})
         if aviso and g.datos.get("ciudad") and g.datos.get("departamento"):
             g.avisos.append(aviso)
         if destino == "bcs":

@@ -178,11 +178,11 @@ async def _usados(c: AsyncConnection, filas: Sequence[Fila]) -> set[str]:
 
 async def revisar(c: AsyncConnection, filas: Sequence[Fila], *, destino: Destino, entidad: str,
                   servicio: str, sectores: dict[int, str]) -> list[Guia]:
+    bogota = [f.datos.get("direccion", "") for f in filas if reglas.es_bogota(f.datos.get("ciudad"))]
     guias = preparar(
         filas, destino=destino, entidad=entidad, servicio=servicio, tarifas=await _tarifas(c),
-        cundinamarca=await _cundinamarca(c), sectores=sectores,
-        conocidas=await conocidas(c, [f.datos.get("direccion", "") for f in filas
-                                      if reglas.es_bogota(f.datos.get("ciudad"))]),
+        cundinamarca=await _cundinamarca(c), sectores=sectores, conocidas=await conocidas(c, bogota),
+        antes=await ingreso_arrastre.anteriores(c, bogota),
         seriales_usados=await _usados(c, filas) if destino == "serial_cliente" else ())
     if sectores:
         validos = await sectores_validos(c)
@@ -253,8 +253,10 @@ async def crear(c: AsyncConnection, e: Encabezado, filas: Sequence[Fila], *, sec
         raise OrdenInvalida(str(err)) from None
     numeros = None
     if settings.ingreso_arrastre:
-        vistas = await conocidas(c, [g.datos["direccion"] for g in guias if reglas.es_bogota(g.datos["ciudad"])])
-        numeros = [ingreso_arrastre.dir_num(g.datos["direccion"], g.datos["ciudad"], vistas) for g in guias]
+        bogota = [g.datos["direccion"] for g in guias if reglas.es_bogota(g.datos["ciudad"])]
+        vistas = await conocidas(c, bogota)
+        antes = await ingreso_arrastre.anteriores(c, bogota)
+        numeros = [ingreso_arrastre.dir_num(g.datos["direccion"], g.datos["ciudad"], vistas, antes) for g in guias]
     ingreso = await c.scalar(text("""
         INSERT INTO operacion.ingreso_ordenes (destino, historico, prueba, entidad, servicio, cod_ser, comentario,
             llego_en, f_radica, f_vence, guias, archivo_nombre, archivo_sha256, creado_por, orden, nro_guia)
