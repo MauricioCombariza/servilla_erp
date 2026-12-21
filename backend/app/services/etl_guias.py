@@ -263,7 +263,8 @@ async def _correr(c: AsyncConnection, res: Resultado, llaves: Llaves) -> None:
         await c.execute(text(f"""
             INSERT INTO _origen
             SELECT x.tabla_legacy, x.recno_legacy
-              FROM (SELECT tabla_legacy, recno_legacy FROM operacion.guias WHERE tabla_legacy = :tabla
+              FROM (SELECT tabla_legacy, recno_legacy FROM operacion.guias
+                     WHERE tabla_legacy = :tabla AND origen = 'sco'
                     UNION
                     SELECT tabla_legacy, recno_legacy FROM operacion.guias_conflictos WHERE tabla_legacy = :tabla) x
              WHERE NOT EXISTS (SELECT 1 FROM legacy.{_id(tabla)} l WHERE l._recno = x.recno_legacy)
@@ -273,7 +274,8 @@ async def _correr(c: AsyncConnection, res: Resultado, llaves: Llaves) -> None:
         # Tablas que desaparecieron de legacy: sus filas salen
         await c.execute(text("""
             INSERT INTO _origen
-            SELECT tabla_legacy, recno_legacy FROM operacion.guias WHERE NOT (tabla_legacy = ANY(:t))
+            SELECT tabla_legacy, recno_legacy FROM operacion.guias
+             WHERE origen = 'sco' AND NOT (tabla_legacy = ANY(:t))
             UNION
             SELECT tabla_legacy, recno_legacy FROM operacion.guias_conflictos WHERE NOT (tabla_legacy = ANY(:t))
         """), {"t": list(tablas)})
@@ -310,6 +312,7 @@ async def _aplicar(c: AsyncConnection, res: Resultado) -> None:
         """CREATE TEMP TABLE _afectados ON COMMIT DROP AS
            SELECT serial FROM _cand WHERE serial IS NOT NULL
            UNION SELECT g.serial FROM operacion.guias g JOIN _origen o USING (tabla_legacy, recno_legacy)
+                 WHERE g.origen = 'sco'
            UNION SELECT k.serial FROM operacion.guias_conflictos k JOIN _origen o USING (tabla_legacy, recno_legacy)
                  WHERE k.serial IS NOT NULL""",
         "CREATE UNIQUE INDEX ON _afectados (serial)",
@@ -319,7 +322,7 @@ async def _aplicar(c: AsyncConnection, res: Resultado) -> None:
         # …la que está en guias, si su fila no cambió…
         f"""INSERT INTO _pool ({carga})
             SELECT {_lista(CARGA, 'g.')} FROM operacion.guias g JOIN _afectados USING (serial)
-             WHERE NOT EXISTS (SELECT 1 FROM _origen o WHERE {misma_origen.format(a='g')})""",
+             WHERE g.origen = 'sco' AND NOT EXISTS (SELECT 1 FROM _origen o WHERE {misma_origen.format(a='g')})""",
         # …y las demás versiones repetidas que no cambiaron (fila completa en datos)
         f"""INSERT INTO _pool ({carga})
             SELECT {_lista(CARGA, 'r.')}
@@ -343,7 +346,8 @@ async def _aplicar(c: AsyncConnection, res: Resultado) -> None:
     r = await c.execute(text(f"""
         INSERT INTO operacion.guias ({carga}) SELECT {carga} FROM _ganadores
         ON CONFLICT (serial) DO UPDATE SET {sets}, {en_claro}, actualizado = now()
-         WHERE (operacion.guias.hash_legacy, operacion.guias.tabla_legacy, operacion.guias.recno_legacy,
+         WHERE operacion.guias.origen = 'sco'
+           AND (operacion.guias.hash_legacy, operacion.guias.tabla_legacy, operacion.guias.recno_legacy,
                 operacion.guias.llave_version)
                IS DISTINCT FROM (EXCLUDED.hash_legacy, EXCLUDED.tabla_legacy, EXCLUDED.recno_legacy,
                                  EXCLUDED.llave_version)
@@ -351,7 +355,7 @@ async def _aplicar(c: AsyncConnection, res: Resultado) -> None:
     res.escritas = r.rowcount
     r = await c.execute(text("""
         DELETE FROM operacion.guias g USING _afectados a
-         WHERE g.serial = a.serial AND NOT EXISTS (SELECT 1 FROM _ganadores w WHERE w.serial = g.serial)
+         WHERE g.serial = a.serial AND g.origen = 'sco' AND NOT EXISTS (SELECT 1 FROM _ganadores w WHERE w.serial = g.serial)
     """))
     res.borradas = r.rowcount
 
@@ -373,6 +377,15 @@ async def _aplicar(c: AsyncConnection, res: Resultado) -> None:
         SELECT tabla_legacy, recno_legacy, NULL, hash_legacy, f_emi, 'sin_serial', false,
                to_jsonb(k) - 'valido' - 'cifrada'
           FROM _cand k WHERE valido AND serial IS NULL
+    """))
+    # Serial que el ERP ya escribió (origen 'erp'): la versión del SCO no entra; queda aquí para revisarla
+    await c.execute(text("""
+        INSERT INTO operacion.guias_conflictos (tabla_legacy, recno_legacy, serial, hash_legacy, f_emi, motivo, gana, datos)
+        SELECT w.tabla_legacy, w.recno_legacy, w.serial, w.hash_legacy, w.f_emi, 'erp', false, to_jsonb(w)
+          FROM _ganadores w JOIN operacion.guias g ON g.serial = w.serial AND g.origen = 'erp'
+        ON CONFLICT (tabla_legacy, recno_legacy) DO UPDATE SET serial = EXCLUDED.serial,
+               hash_legacy = EXCLUDED.hash_legacy, f_emi = EXCLUDED.f_emi, motivo = 'erp', gana = false,
+               datos = EXCLUDED.datos, detectado = now()
     """))
 
 
