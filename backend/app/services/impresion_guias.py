@@ -7,7 +7,8 @@ guia_chica16.LBX, en pulgadas sobre hoja carta.
 Lee legacy.guiaNNNN, la copia del SCO: secuencia, dpto2, dirdes2 y otros campos que se imprimen no están en
 operacion.guias. Trae datos personales: quien llama registra la consulta en audit.accesos (S4).
 
-Se imprime después de `arrastre`, que corrige dirección y sector.
+Se imprime después de `arrastre`, que corrige dirección y sector. Si la orden se pidió por sector, aquí se
+ordena y se numera con el sector definitivo: la secuencia del SCO es de antes de arrastre.
 """
 from __future__ import annotations
 
@@ -26,6 +27,8 @@ from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen.canvas import Canvas
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
+
+from app.services.ingreso_preparar import OrdenGuias, clave_sector
 
 Formato = Literal["prueba", "chica"]
 RECURSO = "impresion_guias"
@@ -53,6 +56,8 @@ class Impresion:
     sectores: dict[str, dict[str, Any]] = field(repr=False)
     postales: dict[tuple[str, str], str] = field(default_factory=dict, repr=False)
     aliadas: int = 0  # guías que no se imprimen: van por PRINDEL o LECTA
+    ordenar_por: OrdenGuias = "archivo"
+    pendiente: str | None = None  # por qué el orden por sector todavía no es el definitivo
 
     @property
     def formatos(self) -> list[Formato]:
@@ -84,6 +89,38 @@ def _numero(texto: str) -> int:
     return int(m[1]) if m else 0
 
 
+def numerar_por_sector(guias: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Por sector y, dentro de cada uno, como venían. El número impreso es el puesto en ese orden."""
+    orden = sorted(guias, key=lambda g: (t(g, "ent_aux"), clave_sector(t(g, "cod_sec"))))
+    return [{**g, "secuencia": str(n)} for n, g in enumerate(orden, start=1)]
+
+
+async def _pedido(c: AsyncConnection, orden: int, tablas: Sequence[str]) -> tuple[OrdenGuias, str | None]:
+    """Cómo se pidió ordenar y, si es por sector, qué falta para que el sector sea el definitivo.
+
+    La copia del SCO está al día si se leyó después de recibir el resultado del arrastre. A los 30 minutos no
+    se espera más: pudo leerse justo antes de recibirlo y no volver a cambiar."""
+    f = (await c.execute(text("""
+        SELECT o.ordenar_por, a.id IS NOT NULL AS con_arrastre, a.linea,
+               a.leido_en > now() - interval '30 minutes'
+                 AND EXISTS (SELECT 1 FROM legacy._archivos x WHERE x.tabla = ANY(CAST(:t AS text[]))
+                                AND (x.ultima_buena IS NULL OR x.ultima_buena < a.leido_en)) AS sin_copiar
+          FROM operacion.ingreso_ordenes o
+          LEFT JOIN LATERAL (SELECT s.id, r.linea, r.leido_en FROM puente.arrastre_salida s
+                               LEFT JOIN puente.arrastre_resultado r ON r.id = s.id
+                              WHERE s.ingreso_id = o.id ORDER BY s.id DESC LIMIT 1) a ON true
+         WHERE o.orden = :n AND o.anulado_en IS NULL AND NOT o.rechazada AND NOT o.prueba
+         ORDER BY o.id DESC LIMIT 1
+    """), {"n": orden, "t": list(tablas)})).first()
+    if f is None or f.ordenar_por != "sector":
+        return "archivo", None
+    if f.con_arrastre and f.linea is None:
+        return "sector", "El arrastre de esta orden no ha terminado: todavía puede cambiar sectores"
+    if f.sin_copiar:
+        return "sector", "El arrastre ya terminó, pero los sectores corregidos todavía no llegan del SCO"
+    return "sector", None
+
+
 async def leer(c: AsyncConnection, orden: int) -> Impresion | None:
     """None si la orden no ha llegado del SCO. to_jsonb: las tablas del legado no tienen todas los mismos campos."""
     tablas = [x for x in await c.scalars(text("""
@@ -105,6 +142,9 @@ async def leer(c: AsyncConnection, orden: int) -> Impresion | None:
         raise SoloAliadas(f"Las {total} guías de la orden {orden} son de PRINDEL o LECTA: no se imprimen aquí")
     # grupos.prg: por ent_aux (los VIP aparte) y secuencia
     guias.sort(key=lambda g: (t(g, "ent_aux"), _numero(t(g, "secuencia")), t(g, "serial")))
+    ordenar_por, pendiente = await _pedido(c, orden, tablas)
+    if ordenar_por == "sector":
+        guias = numerar_por_sector(guias)
     encabezado = await c.scalar(text("""SELECT to_jsonb(o) FROM legacy.ordenes o
         WHERE nro_orden = :n AND NOT _borrado ORDER BY _recno LIMIT 1"""), {"n": orden}) or {}
     entidad = t(guias[0], "no_entidad")
@@ -116,7 +156,7 @@ async def leer(c: AsyncConnection, orden: int) -> Impresion | None:
         SELECT DISTINCT ON (btrim(cod_sec)) to_jsonb(s) FROM legacy.sec_uni s
          WHERE NOT _borrado AND btrim(cod_sec) <> '' ORDER BY btrim(cod_sec), _recno"""))}
     return Impresion(orden, min(tablas)[4:], guias, encabezado, empresa, sectores, await _postales(c),
-                     total - len(guias))
+                     total - len(guias), ordenar_por, pendiente)
 
 
 async def _postales(c: AsyncConnection) -> dict[tuple[str, str], str]:
