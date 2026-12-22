@@ -53,6 +53,26 @@ class Comparacion:
         return [n for n, (a, b) in enumerate(zip(self.sco, self.meses)) if a.cod_sec != b.cod_sec]
 
 
+def _meses(est_his: str) -> tuple[str, ...]:
+    """Los meses de las guías anteriores. Con una sola no se distingue cuál es: el replicador quita los espacios."""
+    e = est_his.strip()
+    return (e[:2], e[9:11]) if len(e) > 9 else (e[:2],)
+
+
+def por_que(sco: str, erp: str) -> str:
+    """En qué se diferencian dos estados históricos."""
+    if not sco.strip() or not erp.strip():
+        return "solo el SCO tiene historia" if sco.strip() else "solo el ERP tiene historia"
+    if _meses(sco) != _meses(erp):
+        return "otros meses"
+    # Solo cambia la marca = # de la dirección
+    return "misma historia, otra dirección" if sco.strip().translate(_SIN_MARCA) == erp.strip().translate(_SIN_MARCA) \
+        else "mismos meses, otro estado"
+
+
+_SIN_MARCA = str.maketrans("=#", "  ")
+
+
 def _v(f: dict[str, Any], campo: str) -> str:
     v = f.get(campo)
     return "" if v is None else str(v).rstrip()
@@ -132,6 +152,11 @@ def mostrar(orden: int, r: Comparacion, muestra: int) -> None:
     for campo in r.campos:
         malas = r.distintas(campo)
         print(f"  {campo}: {r.guias - len(malas):,} iguales, {len(malas):,} distintas")
+        if campo == "est_his":
+            for k, v in Counter(por_que(r.real[n][campo], r.sco[n].est_his) for n in malas).most_common():
+                print(f"      {k}: {v:,}")
+        elif malas:
+            print(f"      con la historia igual: {len(set(malas) - set(r.distintas('est_his'))):,}")
         for n in malas[:muestra]:
             print(f"      sec {r.sco[n].secuencia} ({r.real[n]['serial']}): SCO={r.real[n][campo]!r} "
                   f"ERP={getattr(r.sco[n], campo)!r} {'+'.join(r.sco[n].marcas)}")
