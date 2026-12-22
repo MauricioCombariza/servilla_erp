@@ -12,16 +12,16 @@ Plan en actualizacion_programa/docs/inventario_corte_sco.md. Hasta el corte, tod
 - operacion.movimientos_guia: cada cambio de estado que hace el ERP (reemplaza lote_apl y arrastre.his).
   Sin datos personales.
 
-Revision ID: 078
-Revises: 077
+Revision ID: 079
+Revises: 078
 Create Date: 2026-12-21
 """
 from typing import Sequence, Union
 
 from alembic import op
 
-revision: str = "078"
-down_revision: Union[str, None] = "077"
+revision: str = "079"
+down_revision: Union[str, None] = "078"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

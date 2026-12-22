@@ -231,7 +231,7 @@ async def test_incremental_igual_a_completa():
 
 
 async def guia_erp(serial: str, orden: str = "OR-ERP", **otros):
-    """Una guía que escribió el ERP (migración 078): sin fila en legacy."""
+    """Una guía que escribió el ERP (migración 079): sin fila en legacy."""
     cols = {"serial": serial, "orden": orden, "f_emi": C26, "origen": "erp", **otros}
     await _sql(f"INSERT INTO operacion.guias ({', '.join(cols)}) VALUES ({', '.join(':' + k for k in cols)})",
                **cols)
