@@ -151,7 +151,12 @@ def preparar(filas: Sequence[Fila], *, destino: Destino, entidad: str, servicio:
     return out
 
 
+def clave_sector(cod_sec: str) -> tuple[int, str]:
+    """Para ordenar por sector: al final las devoluciones (*DEV_, las marca arrastre) y después las que no tienen."""
+    return (2 if not cod_sec else 1 if cod_sec.startswith("*") else 0), cod_sec
+
+
 def ordenar(guias: Sequence[Guia], por: OrdenGuias) -> list[Guia]:
-    """El orden en que salen los seriales y se imprimen. Por sector, las que no tienen van al final; dentro de
-    cada sector se conserva el del archivo."""
-    return sorted(guias, key=lambda g: (not g.cod_sec, g.cod_sec)) if por == "sector" else list(guias)
+    """El orden en que salen los seriales. Dentro de cada sector se conserva el del archivo. El de impresión se
+    vuelve a calcular al imprimir (impresion_guias.leer): arrastre todavía puede cambiar sectores."""
+    return sorted(guias, key=lambda g: clave_sector(g.cod_sec)) if por == "sector" else list(guias)

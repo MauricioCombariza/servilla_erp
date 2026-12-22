@@ -115,7 +115,7 @@ export function IngresoOrdenesPage() {
       sinSector && `${sinSector} guías van sin sector.`,
       origen?.ya_ingresado_en && `Este mismo archivo ya se ingresó en la orden ${origen.ya_ingresado_en}.`,
     ].filter(Boolean).join("\n");
-    if (confirm(`¿Enviar la orden ${o.numero} de ${o.entidad.trim()} con ${guias.length} guías, ${o.ordenar_por === "sector" ? "ordenadas por sector" : "en el orden en que llegaron"}?${avisos ? `\n\n${avisos}` : ""}`)) enviar.mutate();
+    if (confirm(`¿Enviar la orden ${o.numero} de ${o.entidad.trim()} con ${guias.length} guías, ${o.ordenar_por === "sector" ? "ordenadas por sector (el número final se pone al imprimir, después del arrastre)" : "en el orden en que llegaron"}?${avisos ? `\n\n${avisos}` : ""}`)) enviar.mutate();
   }
 
   return (

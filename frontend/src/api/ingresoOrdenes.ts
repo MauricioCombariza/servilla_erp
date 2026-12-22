@@ -95,6 +95,9 @@ export interface OrdenImprimir {
   guias: number;
   aliadas: number;
   sin_arrastre: number;
+  ordenar_por: OrdenGuias;
+  /** Por sector: qué falta para que el sector sea el definitivo. No se imprime antes. */
+  pendiente: string | null;
   formatos: FormatoGuia[];
   partes: number;
 }

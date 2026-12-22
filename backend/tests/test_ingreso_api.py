@@ -188,3 +188,5 @@ async def test_orden_de_las_guias(api):
     sectores = list(await db.scalars(text(
         "SELECT cod_sec FROM operacion.ingreso_guias WHERE ingreso_id = :i ORDER BY secuencia"), {"i": r.json()["id"]}))
     assert sectores[1] == "_CHIA" and sectores == sorted(sectores)  # Bogotá estaba de segunda
+    assert await db.scalar(text("SELECT ordenar_por FROM operacion.ingreso_ordenes WHERE id = :i"),
+                           {"i": r.json()["id"]}) == "sector"
