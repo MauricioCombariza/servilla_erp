@@ -19,6 +19,7 @@ from app.schemas.devoluciones import (
     DevolucionEscaneoRead,
     DevolucionEstadoUpdate,
     DevolucionRead,
+    DevolucionUpdate,
     VerificarSerialesRequest,
     VerificarSerialesResult,
 )
@@ -177,9 +178,9 @@ async def marcar_cancelados(body: CanceladosRequest, db: AsyncSession = Depends(
 
 
 @router.patch("/{devolucion_id}", response_model=DevolucionRead)
-async def actualizar_estado(
+async def actualizar_devolucion(
     devolucion_id: int,
-    body: DevolucionEstadoUpdate,
+    body: DevolucionUpdate,
     db: AsyncSession = Depends(get_db),
     _=_auth,
 ):
@@ -188,8 +189,12 @@ async def actualizar_estado(
     if devolucion is None:
         raise HTTPException(status_code=404, detail="Devolución no encontrada")
 
-    devolucion.estado = body.estado
-    if body.estado == "devolucion":
+    datos = body.model_dump(exclude_unset=True)
+    for campo, valor in datos.items():
+        setattr(devolucion, campo, valor)
+    # Solo al marcar el estado: corregir un dato de contacto no debe mover la
+    # devolución al acta de otro día.
+    if datos.get("estado") == "devolucion":
         devolucion.fecha_escaneo = datetime.now(UTC)
     await db.commit()
     await db.refresh(devolucion)

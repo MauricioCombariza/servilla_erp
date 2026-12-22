@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Upload, AlertCircle, CheckCircle, FileText, FileDown, Search, Download, Plus, X } from "lucide-react";
-import { devolucionesApi } from "@/api/devoluciones";
+import { Upload, AlertCircle, CheckCircle, FileText, FileDown, Search, Download, Pencil, Plus, X } from "lucide-react";
+import { devolucionesApi, type Devolucion } from "@/api/devoluciones";
 import { extraerErrorBlob } from "@/utils/blobError";
 import { VerificarSerialesTab } from "./VerificarSerialesTab";
 import { CanceladosTab } from "./CanceladosTab";
@@ -159,6 +159,97 @@ function NuevaDevolucionForm({ onClose, onCreated }: { onClose: () => void; onCr
   );
 }
 
+const CAMPOS_CONTACTO = [
+  { clave: "nombre", label: "Nombre", max: 255 },
+  { clave: "telefono", label: "Teléfono", max: 20 },
+  { clave: "direccion", label: "Dirección", max: undefined },
+  { clave: "localidad", label: "Localidad", max: 100 },
+] as const;
+
+function EditarDevolucionForm({
+  devolucion,
+  onClose,
+  onSaved,
+}: {
+  devolucion: Devolucion;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [form, setForm] = useState({
+    nombre: devolucion.nombre ?? "",
+    telefono: devolucion.telefono ?? "",
+    direccion: devolucion.direccion ?? "",
+    localidad: devolucion.localidad ?? "",
+  });
+  const [error, setError] = useState("");
+
+  const guardarMutation = useMutation({
+    mutationFn: () => devolucionesApi.update(devolucion.id, form),
+    onSuccess: onSaved,
+    onError: (e: unknown) => {
+      // En un 422 `detail` es una lista de objetos, no un texto.
+      const detail = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
+      setError(typeof detail === "string" ? detail : "Error al guardar los cambios");
+    },
+  });
+
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setError("");
+    guardarMutation.mutate();
+  }
+
+  return (
+    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
+      <div className="bg-white rounded-xl shadow-lg w-full max-w-md max-h-[90vh] overflow-y-auto">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-gray-200 sticky top-0 bg-white">
+          <div>
+            <h2 className="font-semibold text-gray-900">Editar devolución</h2>
+            <p className="text-xs text-gray-500 font-mono">{devolucion.serial}</p>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Cerrar" className="text-gray-400 hover:text-gray-600">
+            <X size={20} />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          {CAMPOS_CONTACTO.map(({ clave, label, max }) => (
+            <div key={clave}>
+              <label htmlFor={`editar-${clave}`} className="block text-xs font-medium text-gray-700 mb-1">
+                {label}
+              </label>
+              <input
+                id={`editar-${clave}`}
+                value={form[clave]}
+                maxLength={max}
+                onChange={(e) => setForm((f) => ({ ...f, [clave]: e.target.value }))}
+                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-primary outline-none"
+              />
+            </div>
+          ))}
+
+          <p className="text-xs text-gray-500">
+            Si vuelves a subir un Excel con este serial, sus datos reemplazan estos cambios.
+          </p>
+
+          {error && <p className="text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2">{error}</p>}
+
+          <div className="flex justify-end gap-3">
+            <button type="button" onClick={onClose}
+              className="px-4 py-2 text-sm text-gray-600 border border-gray-300 rounded-lg hover:bg-gray-50">
+              Cancelar
+            </button>
+            <button type="submit" disabled={guardarMutation.isPending}
+              className="px-4 py-2 text-sm bg-primary hover:bg-primary-hover text-white rounded-lg font-medium disabled:opacity-60">
+              {guardarMutation.isPending ? "Guardando..." : "Guardar"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
 type Tab = "lista" | "verificar" | "cancelados";
 
 export function DevolucionesPage() {
@@ -175,6 +266,7 @@ export function DevolucionesPage() {
   const [descargandoReporte, setDescargandoReporte] = useState(false);
   const [errorReporte, setErrorReporte] = useState("");
   const [showNuevaDevolucion, setShowNuevaDevolucion] = useState(false);
+  const [editando, setEditando] = useState<Devolucion | null>(null);
 
   const queryClient = useQueryClient();
 
@@ -525,6 +617,7 @@ export function DevolucionesPage() {
                 <th className="text-left px-3 py-2 font-medium">Localidad</th>
                 <th className="text-left px-3 py-2 font-medium">Estado</th>
                 <th className="text-left px-3 py-2 font-medium">Actualizado</th>
+                <th className="px-3 py-2 w-8" />
               </tr>
             </thead>
             <tbody>
@@ -550,6 +643,17 @@ export function DevolucionesPage() {
                     <EstadoSelect id={d.id} estado={d.estado} />
                   </td>
                   <td className="px-3 py-2 text-gray-400 text-xs">{formatFecha(d.fecha_actualizacion)}</td>
+                  <td className="px-3 py-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditando(d)}
+                      title="Editar datos"
+                      aria-label={`Editar ${d.serial}`}
+                      className="text-gray-400 hover:text-primary"
+                    >
+                      <Pencil size={15} />
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -557,6 +661,17 @@ export function DevolucionesPage() {
         </div>
       )}
         </>
+      )}
+
+      {editando && (
+        <EditarDevolucionForm
+          devolucion={editando}
+          onClose={() => setEditando(null)}
+          onSaved={() => {
+            queryClient.invalidateQueries({ queryKey: ["devoluciones"] });
+            setEditando(null);
+          }}
+        />
       )}
 
       {showNuevaDevolucion && (
