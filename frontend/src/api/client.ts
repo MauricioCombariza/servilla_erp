@@ -68,7 +68,9 @@ api.interceptors.request.use(async (config) => {
   let token = useAuthStore.getState().token;
   // El token de acceso vive en memoria y dura pocos minutos: se pide al recargar la página
   // y se renueva antes de que venza, así una carga de archivo no choca con un 401.
-  if (useAuthStore.getState().sesion && (!token || segundosRestantes(token) < 30)) {
+  // Un archivo sale con el token casi entero: el servidor lo revisa cuando termina de subir.
+  const margen = config.data instanceof FormData ? 270 : 30;
+  if (useAuthStore.getState().sesion && (!token || segundosRestantes(token) < margen)) {
     try {
       token = await renovar();
     } catch {

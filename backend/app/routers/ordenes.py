@@ -1,6 +1,7 @@
 import logging
 import os
 import tempfile
+import zlib
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, UploadFile, status
 from sqlalchemy import select
@@ -25,6 +26,29 @@ _auth = Depends(require_page("ordenes"))
 # proxy_read_timeout de nginx (600s).
 MAX_UPLOAD_BYTES = 150 * 1024 * 1024
 BLOQUE_LECTURA = 1024 * 1024
+
+
+async def _bloques(file: UploadFile, gz: bool):
+    """Contenido del archivo en bloques de hasta BLOQUE_LECTURA, descomprimido si es .gz. Nunca
+    expande más de un bloque a la vez: quien lo lee corta al pasar el tope, así que un .gz
+    pequeño que se infla a varios GB no llena ni la memoria ni el disco."""
+    if not gz:
+        while bloque := await file.read(BLOQUE_LECTURA):
+            yield bloque
+        return
+    d = zlib.decompressobj(wbits=31)  # 31 = gzip
+    try:
+        while comprimido := await file.read(BLOQUE_LECTURA):
+            while comprimido and not d.eof:
+                if bloque := d.decompress(comprimido, BLOQUE_LECTURA):
+                    yield bloque
+                comprimido = d.unconsumed_tail
+        while not d.eof and (bloque := d.decompress(b"", BLOQUE_LECTURA)):
+            yield bloque
+    except zlib.error as exc:
+        raise HTTPException(status_code=400, detail="El archivo comprimido está dañado") from exc
+    if not d.eof:
+        raise HTTPException(status_code=400, detail="El archivo comprimido llegó incompleto")
 
 
 @router.get("/", response_model=list[OrdenRead])
@@ -106,6 +130,10 @@ async def carga_masiva(
     _=_auth,
 ):
     fname = (file.filename or "").lower()
+    # La página manda los CSV grandes en gzip (frontend/src/utils/comprimir.ts)
+    gz = fname.endswith(".csv.gz")
+    if gz:
+        fname = fname.removesuffix(".gz")
     if not fname.endswith((".csv", ".xlsx")):
         raise HTTPException(status_code=400, detail="Solo se aceptan archivos CSV o Excel (.xlsx)")
 
@@ -116,7 +144,7 @@ async def carga_masiva(
     tmp = tempfile.NamedTemporaryFile(suffix=ext, delete=False)
     subido = 0
     try:
-        while bloque := await file.read(BLOQUE_LECTURA):
+        async for bloque in _bloques(file, gz):
             subido += len(bloque)
             if subido > MAX_UPLOAD_BYTES:
                 raise HTTPException(
