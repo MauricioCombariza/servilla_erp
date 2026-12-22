@@ -101,7 +101,8 @@ class Reglas:
     """Tablas del SCO que usa el arrastre."""
     especiales: Sequence[tuple[str, str]] = ()  # dir_esp: (dirección, sector), en orden
     correcciones: Mapping[Llave, Correccion] = field(default_factory=dict)  # vacío si la orden no las usa
-    por_historia: Mapping[str, str] = field(default_factory=dict)  # tab_est: estados de las dos → instrucción
+    # tab_est: llave_historia → (instrucción, tipo). Con el tipo vacío la fila no hace nada
+    por_historia: Mapping[str, tuple[str, str]] = field(default_factory=dict)
     con_arrastre: frozenset[str] = frozenset()  # sectores con def_sect.arrastre
     rutas: Mapping[tuple[str, str], Sequence[tuple[str, str]]] | None = None  # None: no está bas_eje
 
@@ -139,15 +140,22 @@ def tres_palabras(direccion: str) -> str:
     return d[:pos + 1]
 
 
-_ASIGNA = r"""(?:a\.)?(cod_sec|barrd2|entidad|dpto2|mot_esp|ruta)\s+with\s+("[^"]*"|'[^']*'|\[[^\]]*\])"""
+def llave_historia(est_his: str) -> str:
+    """El índice de tab_est, subs(est_his,3,7)+subs(est_his,12,7): los estados de las dos guías, sin los meses."""
+    e = est_his.ljust(18)
+    return e[2:9] + e[11:18]
+
+
+_ASIGNA = r"""(?:a\.)?(cod_sec|barrd2|entidad|dpto2|mot_esp|ruta)\s+with\s+(wtipo\b|"[^"]*"|'[^']*'|\[[^\]]*\])"""
 _MACRO = re.compile(rf"^\s*repl(?:a|ac|ace)?\s+{_ASIGNA}(?:\s*,\s*{_ASIGNA})*(?:\s+next\s+1)?\s*$", re.I)
 
 
-def leer_macro(instruccion: str) -> dict[str, str]:
-    """`repl a.cod_sec with "*DEV_17"` → {'cod_sec': '*DEV_17'}. Lo demás se rechaza."""
+def leer_macro(instruccion: str, tipo: str = "") -> dict[str, str]:
+    """`repl a.cod_Sec with wtipo next 1` → {'cod_sec': tipo}. También un texto entre comillas; lo demás se rechaza."""
     if not _MACRO.match(instruccion):
         raise MacroDesconocida(f"tab_est: instrucción que no se sabe traducir: {instruccion!r}")
-    return {campo.lower(): valor[1:-1] for campo, valor in re.findall(_ASIGNA, instruccion, re.I)}
+    return {campo.lower(): tipo if valor.lower() == "wtipo" else valor[1:-1]
+            for campo, valor in re.findall(_ASIGNA, instruccion, re.I)}
 
 
 # ── Reglas ───────────────────────────────────────────────────────────────────────
@@ -207,10 +215,11 @@ def _trabajo(g: Guia, viejo: Anterior, reciente: Anterior, r: Reglas) -> None:
             return
 
     if g.retorno == "i" and not g.dpto2:
-        macro = r.por_historia.get((g.est_his[2:9] + g.est_his[11:18]).strip())
-        if macro:
-            for campo, valor in leer_macro(macro).items():
-                setattr(g, campo, valor.rstrip())
+        instruccion, tipo = r.por_historia.get(llave_historia(g.est_his), ("", ""))
+        if tipo:
+            if instruccion:
+                for campo, valor in leer_macro(instruccion, tipo).items():
+                    setattr(g, campo, valor.rstrip())
             g.marcas.append("HIS")
 
     if g.cod_sec in r.con_arrastre and _local(g):
@@ -384,10 +393,19 @@ async def cargar_reglas(c: Conexion, guias: Sequence[Guia], *, corregir: bool) -
         rutas = {}
         for f in sorted(ejes, key=lambda f: _t(f, "eje")):  # el índice va por eje; empate, por registro
             rutas.setdefault((_t(f, "ciudad1"), _t(f, "cod_sec")[:6].rstrip()), []).append((_t(f, "eje"), _t(f, "ruta")))
-    por_historia: dict[str, str] = {}
+    por_historia: dict[str, tuple[str, str]] = {}
+    dudosas = 0
     for f in estados:
-        # Sin espacios a los lados: así llega del replicador. Sin tipo, la historia no hace nada
-        por_historia.setdefault(_t(f, "est_his").strip(), _t(f, "codigo1") if _t(f, "tipo") else "")
+        est_his, tipo = _t(f, "est_his"), _t(f, "tipo")
+        if len(est_his) <= 9:
+            # Una sola guía: el replicador quita los espacios y no se sabe si es la vieja o la reciente.
+            # Hoy ninguna de estas trae tipo (2026-12-22), así que no hacen nada
+            dudosas += bool(tipo)
+            continue
+        # seek: la primera fila de la llave, tenga tipo o no
+        por_historia.setdefault(llave_historia(est_his), (_t(f, "codigo1").strip(), tipo))
+    if dudosas:
+        faltan.append(f"tab_est: {dudosas} estados con una sola guía y con tipo, que no se aplican")
     # En def_sect vale la primera fila del sector
     primero: dict[str, bool] = {}
     for f in sectores:

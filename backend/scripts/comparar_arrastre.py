@@ -137,6 +137,8 @@ def mostrar(orden: int, r: Comparacion, muestra: int) -> None:
                   f"ERP={getattr(r.sco[n], campo)!r} {'+'.join(r.sco[n].marcas)}")
     en_sco = sum(x["cod_sec"].startswith("*") for x in r.real)
     print(f"  devoluciones: SCO {en_sco:,} · ERP {_devueltas(r.sco):,}")
+    reglas = Counter(m for g in r.sco for m in g.marcas)
+    print("  reglas que actuaron: " + (", ".join(f"{k} {v:,}" for k, v in reglas.most_common()) or "ninguna"))
 
     cambian = r.cambian()
     print("\n2. Dos últimos meses con guía (desde el corte) contra los períodos fijos del SCO")
@@ -178,7 +180,7 @@ def excel(r: Comparacion, ruta: str) -> int:
 
 
 async def estructura(c: AsyncConnection | AsyncSession) -> None:
-    """tab_est completa (son reglas, no datos de personas) y las columnas de las demás."""
+    """Las filas de tab_est que hacen algo (son reglas, no datos de personas) y las columnas de todas."""
     for tabla in ("tab_est", "def_sect", "serial", "bas_eje", "dir_esp", "lote_apl"):
         columnas = list(await c.scalars(text("""
             SELECT column_name FROM information_schema.columns
@@ -186,9 +188,11 @@ async def estructura(c: AsyncConnection | AsyncSession) -> None:
              ORDER BY ordinal_position"""), {"t": tabla}))
         print(f"{tabla}: {', '.join(columnas) if columnas else 'NO ESTÁ'}")
     if await arrastre.existe(c, "tab_est"):
-        print("\nFilas de tab_est:")
+        print("\nFilas de tab_est con instrucción o tipo:")
         for f in await c.scalars(text("""SELECT to_jsonb(x) - '_hash' - '_visto_en' - '_crudo' - '_borrado'
-                                           FROM legacy.tab_est x WHERE NOT _borrado ORDER BY _recno LIMIT 300""")):
+                                           FROM legacy.tab_est x WHERE NOT _borrado
+                                            AND (coalesce(codigo1, '') <> '' OR coalesce(tipo, '') <> '')
+                                          ORDER BY _recno""")):
             print("  ", {k: v for k, v in f.items() if v not in (None, "")})
 
 
