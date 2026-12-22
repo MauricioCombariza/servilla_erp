@@ -27,6 +27,9 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
+    # Las restricciones y el índice recorren operacion.guias con la tabla bloqueada. Si el ETL u otra
+    # consulta la tiene ocupada, la migración falla y se reintenta: no deja a todos en fila detrás de ella.
+    op.execute("SET LOCAL lock_timeout = '15s'")
     op.execute("ALTER TABLE operacion.guias ADD COLUMN origen text NOT NULL DEFAULT 'sco'")
     op.execute("""ALTER TABLE operacion.guias ADD CONSTRAINT ck_guias_origen
                   CHECK (origen IN ('sco', 'erp'))""")
