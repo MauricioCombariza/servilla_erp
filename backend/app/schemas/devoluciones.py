@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class DevolucionRead(BaseModel):
@@ -35,6 +35,25 @@ class DevolucionCreate(BaseModel):
 
 class DevolucionEstadoUpdate(BaseModel):
     estado: str = Field(min_length=1, max_length=30)
+
+
+class DevolucionUpdate(BaseModel):
+    """Edición parcial desde la pantalla: solo se aplican los campos enviados. El serial
+    no se edita: es la llave con la que se cruza con los demás módulos."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    nombre: str | None = Field(default=None, max_length=255)
+    telefono: str | None = Field(default=None, max_length=20)
+    direccion: str | None = None
+    localidad: str | None = Field(default=None, max_length=100)
+    # Se puede omitir, pero no enviar null: la columna es NOT NULL.
+    estado: str = Field(default="", min_length=1, max_length=30)
+
+    @field_validator("nombre", "telefono", "direccion", "localidad")
+    @classmethod
+    def _vacio_a_null(cls, v: str | None) -> str | None:
+        return v or None
 
 
 class CargaMasivaDevolucionesResult(BaseModel):

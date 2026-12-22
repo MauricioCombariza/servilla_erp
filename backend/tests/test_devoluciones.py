@@ -191,6 +191,52 @@ async def test_patch_estado_devolucion_inexistente(client, headers):
     assert r.status_code == 404
 
 
+# ── PATCH datos de contacto ──────────────────────────────────────────────────
+
+_CONTACTO = {"nombre": "Juan", "telefono": "300", "direccion": "Calle 1", "localidad": "Suba"}
+
+
+async def _crear(client, headers) -> dict:
+    r = await client.post(
+        "/api/devoluciones/", json={"serial": "DEV-TEST-001", **_CONTACTO}, headers=headers
+    )
+    assert r.status_code == 201
+    return r.json()
+
+
+@pytest.mark.asyncio
+async def test_patch_contacto_conserva_estado_y_fecha_escaneo(client, headers, limpiar_devoluciones):
+    url = f"/api/devoluciones/{(await _crear(client, headers))['id']}"
+    escaneada = (await client.patch(url, json={"estado": "devolucion"}, headers=headers)).json()
+    assert escaneada["fecha_escaneo"] is not None
+    assert {k: escaneada[k] for k in _CONTACTO} == _CONTACTO
+
+    nuevos = {"nombre": "Ana", "telefono": "311", "direccion": "Carrera 2", "localidad": "Usme"}
+    r = await client.patch(url, json=nuevos, headers=headers)
+    assert r.status_code == 200
+    d = r.json()
+    assert {k: d[k] for k in nuevos} == nuevos
+    assert d["estado"] == "devolucion"
+    assert d["fecha_escaneo"] == escaneada["fecha_escaneo"]
+
+
+@pytest.mark.asyncio
+async def test_patch_contacto_parcial_y_vacio_a_null(client, headers, limpiar_devoluciones):
+    url = f"/api/devoluciones/{(await _crear(client, headers))['id']}"
+    r = await client.patch(url, json={"nombre": "  Ana  ", "telefono": "  "}, headers=headers)
+    d = r.json()
+    assert (d["nombre"], d["telefono"]) == ("Ana", None)
+    assert (d["direccion"], d["localidad"]) == ("Calle 1", "Suba")
+    assert (d["estado"], d["fecha_escaneo"]) == ("transito", None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [{"telefono": "1" * 21}, {"estado": None}, {"estado": ""}])
+async def test_patch_devolucion_rechaza_invalidos(client, headers, limpiar_devoluciones, body):
+    url = f"/api/devoluciones/{(await _crear(client, headers))['id']}"
+    assert (await client.patch(url, json=body, headers=headers)).status_code == 422
+
+
 # ── Listado con filtro por estado ───────────────────────────────────────────
 
 @pytest.mark.asyncio

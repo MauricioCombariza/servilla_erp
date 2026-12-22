@@ -85,6 +85,11 @@ export const devolucionesApi = {
   updateEstado: (id: number, estado: string) =>
     api.patch<Devolucion>(`/devoluciones/${id}`, { estado }),
 
+  update: (
+    id: number,
+    data: Pick<Devolucion, "nombre" | "telefono" | "direccion" | "localidad">
+  ) => api.patch<Devolucion>(`/devoluciones/${id}`, data),
+
   escanearSerial: (serial: string) =>
     api.patch<DevolucionEscaneo>(`/devoluciones/serial/${encodeURIComponent(serial)}`, {
       estado: "devolucion",
