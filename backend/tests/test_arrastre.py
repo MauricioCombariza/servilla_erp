@@ -77,17 +77,27 @@ def test_correccion():
 
 
 def test_por_historia():
-    r = a.Reglas(por_historia={"D 3l75=D 3l75=": 'repl a.cod_sec with "*DEV_3" next 1', "l75E50=": ""})
+    macro = "repl a.cod_Sec with wtipo next 1"
+    r = a.Reglas(por_historia={"D 3l75=D 3l75=": (macro, "*DEV_3"), " " * 7 + "l75E50=": (macro, "")})
     dos = ant(9, "D 3l75"), ant(11, "D 3l75")
     assert correr(*dos, reglas=r).cod_sec == "*DEV_3"
     assert correr(*dos, reglas=r, dpto2="OK").cod_sec == BASE.cod_sec
     assert correr(*dos, reglas=r, retorno="l").cod_sec == BASE.cod_sec
-    assert correr(a.NADA, ant(), reglas=r).marcas == []  # sin tipo no hace nada
+    g = correr(a.NADA, ant(), reglas=r)
+    assert (g.cod_sec, g.marcas) == (BASE.cod_sec, [])  # sin tipo no hace nada, ni deja el sector vacío
+
+
+def test_llave_historia_no_lleva_los_meses():
+    assert a.llave_historia("12D 2D39=01D 2D39=") == a.llave_historia("11D 2D39=12D 2D39=") == "D 2D39=D 2D39="
+    assert a.llave_historia(" " * 9 + "01B 1i97=") == " " * 7 + "B 1i97="
+    assert a.llave_historia("12o81E58=") == "o81E58=" + " " * 7
 
 
 def test_macros():
     assert a.leer_macro("REPLACE cod_sec WITH '*DEV_ 5', barrd2 with [X]") == {"cod_sec": "*DEV_ 5", "barrd2": "X"}
-    for mala in ("", "dele", 'repl cod_sec with "a"+b', 'repl serial with "1"', 'repl cod_sec with "a"\ndele',
+    assert a.leer_macro("repl a.cod_Sec with wtipo next 1", "*DEV_ 2") == {"cod_sec": "*DEV_ 2"}  # la real
+    assert a.leer_macro("repl a.mot_esp with wtipo next 1", "X") == {"mot_esp": "X"}
+    for mala in ("", "dele", "repl cod_sec with wtipo+wclase", "repl cod_sec with wtipos", "repl cod_sec with wclase", 'repl cod_sec with "a"+b', 'repl serial with "1"', 'repl cod_sec with "a"\ndele',
                  'repl cod_sec with "a", serial with "1"', 'repl all cod_sec with "a"'):
         with pytest.raises(a.MacroDesconocida):
             a.leer_macro(mala)
@@ -199,7 +209,7 @@ async def test_reglas_que_faltan(db):
 async def _tablas_de_reglas(s) -> None:
     resto = "_recno serial, _borrado boolean NOT NULL DEFAULT false"
     for sql in (f"CREATE TABLE legacy.tab_est (est_his text, tipo text, clase text, codigo1 text, {resto})",
-                "INSERT INTO legacy.tab_est VALUES ('D 3l75=D 3l75=', 'DEV', 'DEV', 'repl a.cod_sec with \"*DEV_3\"')",
+                "INSERT INTO legacy.tab_est VALUES ('12D 3l75=01D 3l75=', '*DEV_3', 'DEV', 'repl a.cod_Sec with wtipo next 1')",
                 f"CREATE TABLE legacy.def_sect (cod_sec text, arrastre boolean, {resto})",
                 "INSERT INTO legacy.def_sect VALUES ('A 5, 8', true), ('A 5, 8', false), ('A 6, 6', false)",
                 f"CREATE TABLE legacy.dir_esp (dirdes1 text, cod_sec text, {resto})",
@@ -257,3 +267,22 @@ async def test_comparador(db, tmp_path, capsys):
 def a_dir_num() -> str:
     from app.services.ingreso_arrastre import dir_num
     return dir_num(BASE.dir_ori, "BOGOTA")
+
+
+@solo_pruebas
+async def test_tab_est_como_llega_del_replicador(db):
+    await _tablas_de_reglas(db)
+    await db.execute(text("""INSERT INTO legacy.tab_est (est_his, tipo, codigo1) VALUES
+        ('11D 2i97=12D 2i97=', NULL, NULL),
+        ('12D 2i97=01D 2i97=', '*DEV_ 2', 'repl a.cod_Sec with wtipo next 1'),
+        ('01D 2D39=', NULL, 'repl a.cod_Sec with wtipo next 1')"""))
+    reglas, faltan = await a.cargar_reglas(db, [BASE], corregir=False)
+    assert faltan == []
+    assert reglas.por_historia == {"D 3l75=D 3l75=": ("repl a.cod_Sec with wtipo next 1", "*DEV_3"),
+                                   "D 2i97=D 2i97=": ("", "")}  # misma llave en otros meses: vale la primera
+    # Otros meses que los de tab_est
+    assert correr(ant(9, "D 3l75"), ant(11, "D 3l75"), reglas=reglas).cod_sec == "*DEV_3"
+    # Con una sola guía no se sabe cuál es: si algún día trae tipo, se avisa
+    await db.execute(text("UPDATE legacy.tab_est SET tipo = '*DEV_ 2' WHERE est_his = '01D 2D39='"))
+    _, faltan = await a.cargar_reglas(db, [BASE], corregir=False)
+    assert len(faltan) == 1 and faltan[0].startswith("tab_est: 1 ")
