@@ -309,6 +309,16 @@
       "recurso": "admin2",
       "ruta": "fechas.dbf",
       "tabla": "fechas"
+    },
+    {
+      "recurso": "admin2",
+      "ruta": "def_sect.dbf",
+      "tabla": "def_sect"
+    },
+    {
+      "recurso": "guias",
+      "ruta": "serial.dbf",
+      "tabla": "serial"
     }
   ],
   "puente": {
