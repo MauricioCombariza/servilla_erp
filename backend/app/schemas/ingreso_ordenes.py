@@ -130,6 +130,8 @@ class OrdenImprimir(BaseModel):
     aliadas: int  # de PRINDEL o LECTA: no se imprimen
     sin_arrastre: int  # todavía sin la dirección y el sector corregidos
     formatos: list[Literal["prueba", "chica"]]
+    ordenar_por: Literal["archivo", "sector"]
+    pendiente: str | None  # por sector: no se imprime hasta que el sector sea el definitivo
     partes: int  # una orden grande sale en varios archivos
 
 
