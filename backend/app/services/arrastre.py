@@ -29,13 +29,18 @@ Llave = tuple[str, str, str]  # no_entidad, identdes, nombred
 CODIGOS_DEV = (" 1", " 2", " 5", "17", "21", "22")
 _TABLA = re.compile(r"^guia[0-9]{4}$")
 
-# Modo "sco": (tabla, primer mes, mes siguiente al último) del antepenúltimo y del penúltimo período.
-# 8853: guia8863 y guia8873, que gen_6373.prg copió de guia8853 en enero de 2026. 8851: gen_6171.prg (abril y
-# mayo de 2023, que no están en la nube: no encuentra nada). 2601: los dos períodos anteriores de `serial`.
-PERIODOS_FIJOS: dict[str, tuple[tuple[str, date | None, date | None], ...]] = {
-    "8853": (("guia8853", date(2025, 9, 1), date(2025, 11, 1)), ("guia8853", date(2025, 11, 1), date(2026, 1, 1))),
-    "8851": (("guia8851", date(2023, 4, 1), date(2023, 5, 1)), ("guia8851", date(2023, 5, 1), date(2023, 6, 1))),
-    "2601": (("guia2511", None, None), ("guia2512", None, None)),
+# Modo "sco": los tramos del antepenúltimo y del penúltimo período, (tabla, primer mes, mes siguiente al último), en
+# el orden en que están en el archivo del SCO: `seek` toma la primera guía de la persona.
+# 8853: guia8863 (sep-dic de 2025, con nov-dic adelante) y guia8873 (ene-abr de 2026), copias de guia8853 llenadas
+# el 2026-06-03. Contado en el SCO el 2026-12-22; si los vuelven a llenar, hay que cambiar esto.
+# 8851: gen_6171.prg (abril y mayo de 2023, que no están en la nube: no encuentra nada).
+# 2601: los dos períodos anteriores de `serial`.
+Tramo = tuple[str, date | None, date | None]
+PERIODOS_FIJOS: dict[str, tuple[tuple[Tramo, ...], tuple[Tramo, ...]]] = {
+    "8853": ((("guia8853", date(2025, 11, 1), date(2026, 1, 1)), ("guia8853", date(2025, 9, 1), date(2025, 11, 1))),
+             (("guia8853", date(2026, 1, 1), date(2026, 5, 1)),)),
+    "8851": ((("guia8851", date(2023, 4, 1), date(2023, 5, 1)),), (("guia8851", date(2023, 5, 1), date(2023, 6, 1)),)),
+    "2601": ((("guia2511", None, None),), (("guia2512", None, None),)),
 }
 
 
@@ -288,24 +293,30 @@ async def existe(c: Conexion, tabla: str) -> bool:
     return bool(await c.scalar(text("SELECT to_regclass(:t) IS NOT NULL"), {"t": f"legacy.{tabla}"}))
 
 
+async def _primeras(c: Conexion, guias: Sequence[Guia], tramo_fijo: Tramo) -> dict[Llave, Anterior]:
+    tabla, desde, hasta = tramo_fijo
+    if not _TABLA.match(tabla):
+        raise ValueError(f"tabla no válida: {tabla!r}")
+    if not await existe(c, tabla):
+        raise LookupError(f"falta legacy.{tabla}")
+    # seek: la primera fila vigente de la llave
+    filas = await c.execute(text(f"""
+        WITH {_sql_llaves()}
+        SELECT DISTINCT ON (k.e, k.i, k.n) k.e, k.i, k.n, h.f_emi, {_CAMPOS}
+          FROM k JOIN legacy.{tabla} h ON {_UNE}
+         WHERE NOT h._borrado
+           AND (CAST(:desde AS date) IS NULL OR (h.f_emi >= :desde AND h.f_emi < :hasta))
+         ORDER BY k.e, k.i, k.n, h._recno
+    """), {**_llaves(guias), "desde": desde, "hasta": hasta})
+    return {(f.e, f.i, f.n): _anterior(f) for f in filas}
+
+
 async def _historia_sco(c: Conexion, guias: Sequence[Guia], periodos) -> dict[Llave, tuple[Anterior, Anterior]]:
-    partes: list[dict[Llave, Anterior]] = []
-    for tabla, desde, hasta in periodos:
-        if not _TABLA.match(tabla):
-            raise ValueError(f"tabla no válida: {tabla!r}")
-        if not await existe(c, tabla):
-            raise LookupError(f"falta legacy.{tabla}")
-        # seek: la primera fila vigente de la llave
-        filas = await c.execute(text(f"""
-            WITH {_sql_llaves()}
-            SELECT DISTINCT ON (k.e, k.i, k.n) k.e, k.i, k.n, h.f_emi, {_CAMPOS}
-              FROM k JOIN legacy.{tabla} h ON {_UNE}
-             WHERE NOT h._borrado
-               AND (CAST(:desde AS date) IS NULL OR (h.f_emi >= :desde AND h.f_emi < :hasta))
-             ORDER BY k.e, k.i, k.n, h._recno
-        """), {**_llaves(guias), "desde": desde, "hasta": hasta})
-        partes.append({(f.e, f.i, f.n): _anterior(f) for f in filas})
-    viejo, reciente = partes
+    viejo, reciente = {}, {}
+    for encontradas, tramos in zip((viejo, reciente), periodos):
+        for t in tramos:
+            for k, a in (await _primeras(c, guias, t)).items():
+                encontradas.setdefault(k, a)
     return {k: (viejo.get(k, NADA), reciente.get(k, NADA)) for k in viejo.keys() | reciente.keys()}
 
 

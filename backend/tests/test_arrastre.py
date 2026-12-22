@@ -171,10 +171,12 @@ async def hist(s, modo: str, historico: str = "8853", f_emi: date = date(2026, 1
 async def test_historia_sco_usa_periodos_fijos(db):
     await poner(db, "guia8853", 1, date(2025, 10, 5), "D 1l75")
     await poner(db, "guia8853", 2, date(2025, 9, 5))  # más vieja, pero seek encuentra la primera
-    await poner(db, "guia8853", 3, date(2025, 12, 5), "k75l75", _borrado=True)
-    await poner(db, "guia8853", 4, date(2025, 12, 6))
-    await poner(db, "guia8853", 5, date(2026, 6, 6), "D 5l75")  # 2026 no se mira
-    assert await hist(db, "sco") == ((date(2025, 10, 5), "D"), (date(2025, 12, 6), "l"))
+    await poner(db, "guia8853", 6, date(2026, 5, 1), "D 5l75")  # desde mayo de 2026 no se mira
+    assert await hist(db, "sco") == ((date(2025, 10, 5), "D"), (None, ""))
+    await poner(db, "guia8853", 3, date(2025, 11, 5), "k75l75", _borrado=True)
+    await poner(db, "guia8853", 4, date(2025, 12, 6))  # en guia8863, nov-dic va antes que sep-oct
+    await poner(db, "guia8853", 5, date(2026, 4, 30), "D 2l75")
+    assert await hist(db, "sco") == ((date(2025, 12, 6), "l"), (date(2026, 4, 30), "D"))
     await poner(db, "guia2512", 1, date(2025, 12, 9), "D 2l75")
     assert await hist(db, "sco", "2601") == ((None, ""), (date(2025, 12, 9), "D"))
     with pytest.raises(LookupError):
@@ -237,15 +239,15 @@ async def test_comparador(db, tmp_path, capsys):
     # 1: igual. 2: devuelta en los períodos fijos. 3: devuelta solo en 2026. 4: aliada
     await poner(db, "guia8853", 101, hoy, **comun, secuencia="1", serial="S1", identdes="1")
     await poner(db, "guia8853", 102, hoy, **{**comun, "dir_num": numero}, secuencia="2", serial="S2", identdes="2",
-                est_his="09D 1l75=11D 1l75=", cod_sec="*DEV_ 1")
+                est_his="09D 1l75=01D 1l75=", cod_sec="*DEV_ 1")
     await poner(db, "guia8853", 103, hoy, **comun, secuencia="3", serial="S3", identdes="3")
     await poner(db, "guia8853", 104, hoy, **comun, secuencia="4", serial="S4", identdes="4", courrier="LECTA")
     n = 0
-    for quien, meses in (("2", ((2025, 9), (2025, 11))), ("3", ((2026, 10), (2026, 11))), ("4", ((2025, 9), (2025, 11)))):
+    for quien, meses in (("2", ((2025, 9), (2026, 1))), ("3", ((2026, 10), (2026, 11))), ("4", ((2025, 9), (2026, 1)))):
         for anio, mes in meses:
             n += 1
             await poner(db, "guia8853", n, date(anio, mes, 1), "D 1l75", identdes=quien)
-    await db.execute(text("UPDATE legacy.guia8853 SET est_his = '09D 1l75=11D 1l75=' WHERE _recno = 104"))
+    await db.execute(text("UPDATE legacy.guia8853 SET est_his = '09D 1l75=01D 1l75=' WHERE _recno = 104"))
 
     r = await comparar_arrastre.comparar(db, 900777)
     assert r.guias == 4 and r.faltan == [] and r.campos == comparar_arrastre.CAMPOS
@@ -262,6 +264,15 @@ async def test_comparador(db, tmp_path, capsys):
     assert "*DEV_3" in capsys.readouterr().out
     with pytest.raises(comparar_arrastre.NoSePuede):
         await comparar_arrastre.comparar(db, 900778)
+
+
+def test_por_que_difiere_la_historia():
+    p = comparar_arrastre.por_que
+    assert p("01D 1l75=", " " * 18) == "solo el SCO tiene historia"
+    assert p("", "01D 1l75=") == "solo el ERP tiene historia"
+    assert p("01D 1l75=", "11D 1l75=01D 1l75=") == p("11D 1l75=01D 1l75=", "11D 1l75=02D 1l75=") == "otros meses"
+    assert p("01D 1l75=", " " * 9 + "01D 1l75#") == "misma historia, otra dirección"
+    assert p("01D 1l75=", " " * 9 + "01E50l75=") == "mismos meses, otro estado"
 
 
 def a_dir_num() -> str:
