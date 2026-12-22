@@ -230,6 +230,54 @@ async def test_incremental_igual_a_completa():
     assert antes[0]["S2"]["tabla_legacy"] == "guia9901"
 
 
+async def guia_erp(serial: str, orden: str = "OR-ERP", **otros):
+    """Una guía que escribió el ERP (migración 079): sin fila en legacy."""
+    cols = {"serial": serial, "orden": orden, "f_emi": C26, "origen": "erp", **otros}
+    await _sql(f"INSERT INTO operacion.guias ({', '.join(cols)}) VALUES ({', '.join(':' + k for k in cols)})",
+               **cols)
+
+
+async def test_etl_no_toca_las_guias_del_erp():
+    await guia_erp("E1")
+    await fila("guia9901", 1, "S1", A25)
+    await correr(completa=True)
+    await fila("guia9901", 1, "S1", A25, borrado=True)  # el ETL borra S1, nunca E1
+    await correr()
+    await correr(completa=True)
+    g = await guias()
+    assert set(g) == {"E1"} and g["E1"]["origen"] == "erp" and g["E1"]["orden"] == "OR-ERP"
+    assert g["E1"]["tabla_legacy"] is None
+
+
+async def test_serial_del_sco_que_ya_es_del_erp_va_a_conflictos():
+    await guia_erp("S1")
+    await fila("guia9901", 1, "S1", A25, orden="DEL-SCO")
+    await correr()
+    g = await guias()
+    assert g["S1"]["orden"] == "OR-ERP" and g["S1"]["origen"] == "erp"
+    assert await conflictos() == [("erp", "S1", "guia9901", 1, False)]
+    await fila("guia9901", 1, "S1", A25, borrado=True)  # si el SCO la quita, sale de conflictos
+    await correr()
+    assert await conflictos() == [] and (await guias())["S1"]["orden"] == "OR-ERP"
+
+
+async def test_guia_que_paso_al_erp_en_el_corte_queda_congelada():
+    await fila("guia9901", 1, "S1", A25, orden="OR1")
+    await correr()
+    await _sql("UPDATE operacion.guias SET origen = 'erp', orden = 'OR-CORTE' WHERE serial = 'S1'")
+    await fila("guia9901", 1, "S1", A25, orden="OR2")  # alguien la cambió en el SCO después del corte
+    await correr()
+    await _sql("DELETE FROM legacy.guia9901 WHERE _recno = 1")
+    await correr(completa=True)
+    g = await guias()
+    assert g["S1"]["orden"] == "OR-CORTE" and g["S1"]["tabla_legacy"] == "guia9901"
+
+
+async def test_guia_sco_sin_fila_en_legacy_no_se_acepta():
+    with pytest.raises(Exception, match="ck_guias_legacy"):
+        await _sql("INSERT INTO operacion.guias (serial, origen) VALUES ('X1', 'sco')")
+
+
 def test_columnas_iguales_a_la_migracion():
     ruta = pathlib.Path(__file__).parents[1] / "app/migrations/versions/066_operacion_guias.py"
     spec = importlib.util.spec_from_file_location("m066", ruta)
