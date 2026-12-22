@@ -138,7 +138,8 @@ async def test_orden_para_imprimir(orden):
     r = await client.get("/api/ingreso-ordenes/impresion/900100", headers=cab)
     assert r.status_code == 200, r.text
     assert r.json() == {"orden": 900100, "entidad": "CLIENTE X", "servicio": "SOBRES", "guias": 3, "aliadas": 0,
-                        "sin_arrastre": 1, "formatos": ["prueba", "chica"], "partes": 1}
+                        "sin_arrastre": 1, "ordenar_por": "archivo", "pendiente": None,
+                        "formatos": ["prueba", "chica"], "partes": 1}
     imp = await svc.leer(await db.connection(), 900100)
     assert [g["secuencia"] for g in imp.guias] == ["8", "10", "11"]  # por número, no por texto
     assert imp.sectores["A 5, 8AM1"]["alias"] == "UNO"
@@ -178,3 +179,73 @@ async def test_errores(orden):
                              params={"formato": "prueba", "parte": 2})).status_code == 404
     assert (await client.get(f"{base}/900100/pdf", headers=cab, params={"formato": "otro"})).status_code == 422
     assert (await client.get(f"{base}/900100/pdf", params={"formato": "chica"})).status_code in (401, 403)
+
+
+# ── Por sector: orden y número con el sector que dejó arrastre ───────────────────
+
+def test_numerar_por_sector():
+    guias = [{"serial": s, "cod_sec": c, "secuencia": str(n)} for n, (s, c) in enumerate(
+        [("a", "B 1, 1"), ("b", ""), ("c", "A 5,10M1"), ("d", "*DEV_21"), ("e", "A 5, 8M2"), ("f", "_VIP"),
+         ("g", "A 5, 8M2")], start=1)]
+    r = svc.numerar_por_sector(guias)
+    # Devoluciones y sin sector al final; dentro del sector, como venían
+    assert [g["serial"] for g in r] == ["e", "g", "c", "a", "f", "d", "b"]
+    assert [g["secuencia"] for g in r] == [str(n) for n in range(1, 8)]
+    assert guias[0]["secuencia"] == "1"  # no cambia lo leído
+
+
+async def _ingreso(db, ordenar_por: str) -> int:
+    return await db.scalar(text("""
+        INSERT INTO operacion.ingreso_ordenes (destino, historico, prueba, entidad, servicio, cod_ser, comentario,
+            llego_en, f_radica, f_vence, guias, orden, nro_guia, ordenar_por)
+        VALUES ('general', '9901', false, 'CLIENTE X', 'SOBRES', '', '', now(), current_date, current_date, 3,
+                900100, 0, :o) RETURNING id"""), {"o": ordenar_por})
+
+
+async def test_se_numera_con_el_sector_del_arrastre(orden):
+    client, cab, db = orden
+    c = await db.connection()
+    # Secuencias del SCO: serial …4 → 8, …2 → 10, …1 → 11. arrastre dejó otros sectores
+    await db.execute(text("""UPDATE legacy.guia9901 SET cod_sec =
+        CASE _recno WHEN 1 THEN 'A 1, 1' WHEN 2 THEN 'B 1, 1' ELSE '*DEV_21' END"""))
+    i = await _ingreso(db, "archivo")
+    assert [(g["serial"][-1], g["secuencia"]) for g in (await svc.leer(c, 900100)).guias] == \
+        [("4", "8"), ("2", "10"), ("1", "11")]
+    await db.execute(text("UPDATE operacion.ingreso_ordenes SET ordenar_por = 'sector' WHERE id = :i"), {"i": i})
+    assert [(g["serial"][-1], g["secuencia"]) for g in (await svc.leer(c, 900100)).guias] == \
+        [("1", "1"), ("2", "2"), ("4", "3")]
+    r = (await client.get("/api/ingreso-ordenes/impresion/900100", headers=cab)).json()
+    assert (r["ordenar_por"], r["pendiente"]) == ("sector", None)
+
+
+async def test_por_sector_espera_al_arrastre(orden):
+    client, cab, db = orden
+    base = "/api/ingreso-ordenes/impresion/900100"
+
+    async def pdf() -> int:
+        return (await client.get(f"{base}/pdf", headers=cab, params={"formato": "chica"})).status_code
+
+    i = await _ingreso(db, "sector")
+    s = await db.scalar(text("INSERT INTO puente.arrastre_salida (ingreso_id) VALUES (:i) RETURNING id"), {"i": i})
+    assert "no ha terminado" in (await client.get(base, headers=cab)).json()["pendiente"]
+    assert await pdf() == 409
+    # Terminó, pero la copia del SCO es de antes
+    await db.execute(text("INSERT INTO puente.arrastre_resultado (id, linea) VALUES (:s, 'OK|900100|3|0|0|')"), {"s": s})
+    await db.execute(text("""INSERT INTO legacy._archivos (tabla, recurso, ruta, ultima_buena)
+                             VALUES ('guia9901', 'guias', 'x', now() - interval '1 minute')"""))
+    assert "todavía no llegan" in (await client.get(base, headers=cab)).json()["pendiente"]
+    assert await pdf() == 409
+    await db.execute(text("UPDATE legacy._archivos SET ultima_buena = now() + interval '1 second' WHERE tabla = 'guia9901'"))
+    assert await pdf() == 200
+    # No se queda esperando para siempre
+    await db.execute(text("UPDATE legacy._archivos SET ultima_buena = now() - interval '2 hours' WHERE tabla = 'guia9901'"))
+    await db.execute(text("UPDATE puente.arrastre_resultado SET leido_en = now() - interval '1 hour' WHERE id = :s"), {"s": s})
+    assert await pdf() == 200
+
+
+async def test_como_llego_la_base_no_espera(orden):
+    client, cab, db = orden
+    i = await _ingreso(db, "archivo")
+    await db.execute(text("INSERT INTO puente.arrastre_salida (ingreso_id) VALUES (:i)"), {"i": i})
+    r = (await client.get("/api/ingreso-ordenes/impresion/900100", headers=cab)).json()
+    assert (r["ordenar_por"], r["pendiente"]) == ("archivo", None)

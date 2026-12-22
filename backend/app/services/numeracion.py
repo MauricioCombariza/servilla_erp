@@ -1,4 +1,4 @@
-"""Números que da el ERP desde el corte del SCO: seriales de guía por histórico y planillas (migración 078).
+"""Números que da el ERP desde el corte del SCO: seriales de guía por histórico y planillas (migración 079).
 
 Siguen las mismas series del SCO. El día del corte se cargan los contadores con el último número de allá
 (`iniciar`). Desde ahí se toman aquí, con la fila bloqueada y dentro de la transacción que escribe las guías

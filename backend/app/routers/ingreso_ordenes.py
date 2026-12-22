@@ -220,7 +220,8 @@ async def orden_para_imprimir(orden: int = Path(ge=1, le=999_999), db: AsyncSess
     g = imp.guias[0]
     return OrdenImprimir(orden=orden, entidad=impresion_guias.t(g, "no_entidad"),
                          servicio=impresion_guias.t(g, "n_servicio"), guias=len(imp.guias), aliadas=imp.aliadas,
-                         sin_arrastre=imp.sin_arrastre, formatos=imp.formatos, partes=impresion_guias.partes(imp))
+                         sin_arrastre=imp.sin_arrastre, ordenar_por=imp.ordenar_por,
+                         pendiente=imp.pendiente, formatos=imp.formatos, partes=impresion_guias.partes(imp))
 
 
 @router.get("/impresion/{orden}/pdf")
@@ -231,6 +232,8 @@ async def imprimir(request: Request, orden: int = Path(ge=1, le=999_999),
     imp = await _impresion(c, orden)
     if formato not in imp.formatos:
         raise HTTPException(status_code=422, detail="Esa orden no lleva prueba de entrega: el cliente la manda impresa")
+    if imp.pendiente:
+        raise HTTPException(status_code=409, detail=imp.pendiente)
     if parte > impresion_guias.partes(imp):
         raise HTTPException(status_code=404, detail="Esa parte no existe")
     n = impresion_guias.PAQUETE

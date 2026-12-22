@@ -48,7 +48,15 @@ export function ImprimirGuias() {
           {r.aliadas > 0 && (
             <p className="text-sm text-gray-600">{r.aliadas.toLocaleString("es-CO")} guías más son de PRINDEL o LECTA y no se imprimen.</p>
           )}
-          {r.sin_arrastre > 0 && (
+          {r.ordenar_por === "sector" && !r.pendiente && (
+            <p className="text-sm text-gray-600">Salen ordenadas y numeradas por el sector definitivo, después del arrastre.</p>
+          )}
+          {r.pendiente && (
+            <p className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+              {r.pendiente}. Espera unos minutos y busca otra vez para imprimirlas en el orden correcto.
+            </p>
+          )}
+          {r.sin_arrastre > 0 && !r.pendiente && (
             <p className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
               {r.sin_arrastre.toLocaleString("es-CO")} guías todavía no han pasado por arrastre: saldrían sin la dirección y el sector corregidos.
               Si lo acabas de correr, espera unos minutos y busca otra vez.
@@ -62,7 +70,7 @@ export function ImprimirGuias() {
               </select>
             </label>
             {Array.from({ length: r.partes }, (_, i) => i + 1).map((parte) => (
-              <button key={parte} type="button" disabled={!formato || bajar.isPending}
+              <button key={parte} type="button" disabled={!formato || bajar.isPending || !!r.pendiente}
                 onClick={() => { if (formato) bajar.mutate({ orden: r.orden, formato, parte }); }}
                 className="flex items-center gap-1.5 rounded bg-primary px-3 py-1.5 text-sm text-white disabled:opacity-50">
                 {bajar.isPending && bajar.variables?.parte === parte ? <Loader2 size={16} className="animate-spin" /> : <Printer size={16} />}

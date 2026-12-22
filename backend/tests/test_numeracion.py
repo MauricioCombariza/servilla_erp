@@ -1,4 +1,4 @@
-"""Contadores del ERP para después del corte (migración 078): seriales por histórico y planillas."""
+"""Contadores del ERP para después del corte (migración 079): seriales por histórico y planillas."""
 import asyncio
 
 import pytest

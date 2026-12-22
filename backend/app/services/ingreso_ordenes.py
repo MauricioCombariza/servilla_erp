@@ -259,12 +259,13 @@ async def crear(c: AsyncConnection, e: Encabezado, filas: Sequence[Fila], *, sec
         numeros = [ingreso_arrastre.dir_num(g.datos["direccion"], g.datos["ciudad"], vistas, antes) for g in guias]
     ingreso = await c.scalar(text("""
         INSERT INTO operacion.ingreso_ordenes (destino, historico, prueba, entidad, servicio, cod_ser, comentario,
-            llego_en, f_radica, f_vence, guias, archivo_nombre, archivo_sha256, creado_por, orden, nro_guia)
+            llego_en, f_radica, f_vence, guias, archivo_nombre, archivo_sha256, creado_por, orden, nro_guia,
+            ordenar_por)
         VALUES (:destino, :historico, :prueba, :entidad, :servicio, :cod_ser, :comentario, :llego_en, :f_radica,
-            :f_vence, :guias, :archivo_nombre, :sha, :usuario, :numero, :nro_guia) RETURNING id
+            :f_vence, :guias, :archivo_nombre, :sha, :usuario, :numero, :nro_guia, :ordenar_por) RETURNING id
     """), {**{k: getattr(orden, k) for k in ("destino", "historico", "prueba", "entidad", "servicio", "cod_ser",
                                              "comentario", "llego_en", "f_radica", "f_vence", "numero", "nro_guia")},
-           "guias": len(guias), "archivo_nombre": archivo_nombre, "sha": archivo_sha256, "usuario": usuario_id})
+           "ordenar_por": e.ordenar_por, "guias": len(guias), "archivo_nombre": archivo_nombre, "sha": archivo_sha256, "usuario": usuario_id})
     await c.execute(_SQL_GUIAS, {
         "id": ingreso, "llave": llaves.cifrado, "opc": cifrado_s6.OPCIONES, "ver": llaves.version,
         "serial": [g.serial for g in guias], "cod_sec": [g.cod_sec for g in guias],
