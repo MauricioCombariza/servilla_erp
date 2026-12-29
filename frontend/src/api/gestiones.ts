@@ -177,7 +177,38 @@ export interface EstadoAplicador {
   valor: string | null;
 }
 
+/** Planilla que salió para un courier de ciudades (planilla_ciudades.PRG del legado). */
+export interface PlanillaCiudad {
+  planilla: string;
+  f_lleva: string;
+  cod_men: string;
+  courier: string | null;
+  ordenes: string[];
+  /** Guías que ya llegaron al ERP: son las que van en el Excel. */
+  guias: number;
+  /** Total que anotó el SCO al planillar. */
+  guias_sco: number;
+  destinatarios: string[];
+  enviada_en: string | null;
+  enviada_a: string | null;
+}
+
+export interface ResultadoEnvioCiudades {
+  correos: number;
+  enviadas: string[];
+  errores: { planilla: string; error: string }[];
+}
+
 export const gestionesApi = {
+  planillasCiudades: (fecha: string) =>
+    api.get<{ configurado: boolean; planillas: PlanillaCiudad[] }>("/gestiones/planillas/ciudades", { params: { fecha } }),
+
+  excelPlanillaCiudad: (planilla: string) =>
+    api.get(`/gestiones/planillas/ciudades/${encodeURIComponent(planilla)}/excel`, { responseType: "blob" }),
+
+  enviarPlanillasCiudades: (planillas: string[], reenviar: boolean) =>
+    api.post<ResultadoEnvioCiudades>("/gestiones/planillas/ciudades/enviar", { planillas, reenviar }),
+
   list: (params?: {
     planilla?: string;
     cod_men?: string;

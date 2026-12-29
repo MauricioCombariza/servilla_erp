@@ -27,6 +27,7 @@ PAGE_CATALOG: list[PageDef] = [
     PageDef("nomina", "Nómina", "/nomina"),
     PageDef("gestiones", "Detalle Gestiones", "/gestiones"),
     PageDef("planillas", "Planillas", "/planillas"),
+    PageDef("planillas_ciudades_envio", "Planillas · Enviar a ciudades", "/planillas"),
     PageDef("buscar", "Buscar Paquete", "/buscar"),
     PageDef("imagenes", "Imágenes de Guía", "/imagenes"),
     PageDef("direcciones", "Ajuste Direcciones", "/direcciones"),

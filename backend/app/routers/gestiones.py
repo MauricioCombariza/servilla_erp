@@ -1,11 +1,14 @@
+import logging
+import smtplib
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import get_current_user, require_page
+from app.auth.sesiones import ip_de
 from app.database import get_db
 from app.models.gestiones import SerialGestion
 from app.schemas.gestiones import (
@@ -29,7 +32,10 @@ from app.schemas.gestiones import (
     SerialGestionRead,
     SerialGestionUpdate,
 )
+from app.services import cifrado_s6, planilla_ciudades
+from app.services.correo_envio import CorreoNoConfigurado
 from app.services.excel_utils import XLSX_MEDIA_TYPE
+from app.services.pendientes_entrega_service import Acceso
 from app.services.planilla_estadisticas import EstadisticasPlanilla, estadisticas
 from app.services.planilla_lleva import (
     EnvioLleva,
@@ -65,6 +71,8 @@ from app.services.planillas_service import (
 
 router = APIRouter(prefix="/api/gestiones", tags=["gestiones"])
 _auth = Depends(require_page("gestiones", "planillas"))
+_ciudades = Depends(require_page("planillas_ciudades_envio"))
+logger = logging.getLogger(__name__)
 
 
 # ── Planillas (rutas específicas antes de /{id}) ──────────────────────────────
@@ -228,6 +236,63 @@ async def post_anular_envio_lleva(envio_id: int, db: AsyncSession = Depends(get_
     if not anulado:
         raise HTTPException(status_code=404, detail="Envío no encontrado o ya anulado")
     await db.commit()
+
+
+# ── Planillas de ciudades: Excel y correo al courier (planilla_ciudades.PRG) ───
+
+_SIN_LLAVES = "Los datos de las guías no están disponibles (faltan las llaves)."
+
+
+def _acceso_ciudades(request: Request, usuario: dict, modo: str, termino: str) -> Acceso:
+    return Acceso(usuario=usuario, ip=ip_de(request), equipo=request.headers.get("user-agent"),
+                  modo=modo, termino=termino)
+
+
+@router.get("/planillas/ciudades", response_model=planilla_ciudades.PlanillasDelDia)
+async def get_planillas_ciudades(fecha: date = Query(...), db: AsyncSession = Depends(get_db), _=_ciudades):
+    return await planilla_ciudades.del_dia(db, fecha)
+
+
+@router.get("/planillas/ciudades/{planilla}/excel")
+async def get_excel_planilla_ciudad(
+    planilla: str, request: Request, db: AsyncSession = Depends(get_db), user=_ciudades,
+):
+    try:
+        nombre, contenido = await planilla_ciudades.excel(
+            db, planilla, _acceso_ciudades(request, user, "excel", planilla))
+    except planilla_ciudades.SinPlanilla:
+        raise HTTPException(status_code=404, detail="No es una planilla de ciudades")
+    except cifrado_s6.SinLlaves:
+        raise HTTPException(status_code=503, detail=_SIN_LLAVES)
+    return Response(content=contenido, media_type=XLSX_MEDIA_TYPE,
+                    headers={"Content-Disposition": f'attachment; filename="{nombre}"'})
+
+
+class EnviarCiudadesRequest(BaseModel):
+    planillas: list[str] = Field(..., min_length=1, max_length=100)
+    reenviar: bool = False
+
+
+@router.post("/planillas/ciudades/enviar", response_model=planilla_ciudades.ResultadoEnvio)
+async def post_enviar_planillas_ciudades(
+    body: EnviarCiudadesRequest, request: Request, db: AsyncSession = Depends(get_db), user=_ciudades,
+):
+    try:
+        return await planilla_ciudades.enviar(
+            db, body.planillas, body.reenviar,
+            _acceso_ciudades(request, user, "envio_correo", ", ".join(body.planillas)))
+    except cifrado_s6.SinLlaves:
+        raise HTTPException(status_code=503, detail=_SIN_LLAVES)
+    except CorreoNoConfigurado as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except smtplib.SMTPAuthenticationError:
+        logger.exception("SMTP rechazó el inicio de sesión")
+        raise HTTPException(status_code=502, detail="Google rechazó la contraseña de aplicación del correo "
+                                                    "remitente. No se envió ningún correo.")
+    except (smtplib.SMTPException, OSError) as exc:
+        logger.exception("No se pudo conectar al servidor de correo")
+        raise HTTPException(status_code=502, detail=f"No se pudo conectar al servidor de correo: {exc}. "
+                                                    "No se envió ningún correo.")
 
 
 @router.get("/planillas/{planilla}/estadisticas", response_model=EstadisticasPlanilla)
