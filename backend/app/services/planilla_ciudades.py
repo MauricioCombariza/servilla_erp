@@ -3,7 +3,7 @@
 Reemplaza /datos/guias/guias/planilla_ciudades.PRG (VFP, en un PC), que sacaba un archivo por planilla
 en /u/planilla/AAAAMMDD. Mismas reglas:
 - las planillas salen de planilla.his (legacy.planilla) por f_lleva, las que empiezan por 33 a 39;
-- un archivo por planilla, `cccc_pppppp_(AAAAMMDD)`, con las mismas columnas y el encabezado en la
+- un archivo por planilla, `cccc_pppppp_(AAAAMMDD)`, con las mismas columnas (menos dos, ver abajo) y el encabezado en la
   primera fila;
 - `lote` es la planilla y `f_ret` el día en que salió (así quedan en lote_apl al planillar).
 
@@ -11,10 +11,12 @@ Diferencias:
 - las guías salen de operacion.guias por `planilla`, no de lote_apl: scripts/comparar_planillas_ciudades.py
   compara las dos. No se filtra por retorno, para que un reenvío tardío también salga completo;
 - todos los courier reciben el mismo Excel: el formato Cadena (1017 a 1020) y el sector propio del 1006
-  ya no se usan (usuario, 2026-12-29).
+  ya no se usan (usuario, 2026-12-29);
+- el Excel no lleva identificación (identdes) ni teléfono (teled1): el usuario pidió no enviarlos
+  (2026-12-29). Tampoco se descifran.
 
-Nombre, identificación, dirección y teléfono están cifrados (S6): solo se descifran para el Excel, y cada
-vez queda en audit.accesos (S4) antes de entregarlo o enviarlo.
+Nombre y dirección están cifrados (S6): solo se descifran para el Excel, y cada vez queda en
+audit.accesos (S4) antes de entregarlo o enviarlo.
 """
 from __future__ import annotations
 
@@ -42,8 +44,8 @@ RECURSO = "planilla_ciudades"
 # (columna del .PRG, ancho en el Excel)
 COLUMNAS = [
     ("lote", 9), ("f_ret", 11), ("orden", 9), ("no_entidad", 24), ("n_servicio", 20), ("serial", 17),
-    ("identdes", 15), ("oficina", 12), ("nombred", 34), ("dirdes1", 40), ("barrd1", 20), ("ciudad1", 20),
-    ("dpto1", 16), ("cod_sec", 11), ("teled1", 14),
+    ("oficina", 12), ("nombred", 34), ("dirdes1", 40), ("barrd1", 20), ("ciudad1", 20),
+    ("dpto1", 16), ("cod_sec", 11),
 ]
 
 
@@ -118,7 +120,7 @@ def _descifra(campo: str) -> str:
 
 _GUIAS = text(f"""
     SELECT upper(trim(planilla)) AS planilla, serial, btrim(orden) AS orden, no_entidad, servicio, oficina,
-           barrd1, ciudad1, dpto1, cod_sec, {', '.join(_descifra(c) for c in ('identdes', 'nombred', 'dirdes1', 'teled1'))}
+           barrd1, ciudad1, dpto1, cod_sec, {', '.join(_descifra(c) for c in ('nombred', 'dirdes1'))}
       FROM operacion.guias
      WHERE upper(trim(planilla)) = ANY(:p)
      ORDER BY orden, cod_sec, serial
