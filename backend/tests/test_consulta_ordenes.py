@@ -3,8 +3,10 @@
 Usa las tablas sintéticas y los ayudantes de test_etl_guias.py.
 """
 from datetime import date
+from io import BytesIO
 
 import pytest
+from openpyxl import load_workbook
 
 from app.config import settings
 from app.database import engine
@@ -44,13 +46,14 @@ db = pytest.mark.skipif(settings.environment != "test", reason="borra tablas: so
 async def guias(limpio, monkeypatch):  # noqa: F811
     await _sql("ALTER TABLE legacy.guia9901 ADD COLUMN no_entidad text, ADD COLUMN dirdes1 text, "
                "ADD COLUMN cod_men text, ADD COLUMN retorno text, ADD COLUMN ret_esc text, "
-               "ADD COLUMN motivo text, ADD COLUMN cod_sec text, ADD COLUMN planilla text, ADD COLUMN lot_esc text")
+               "ADD COLUMN motivo text, ADD COLUMN cod_sec text, ADD COLUMN planilla text, ADD COLUMN lot_esc text, "
+               "ADD COLUMN servicio text, ADD COLUMN n_servicio text")
     f = date(2026, 11, 2)
     await fila("guia9901", 1, "9003860413", f, orden="123901", no_entidad="BANCO CAJA SOCIAL",
                nombred="MARÍA PÉREZ", dirdes1="CL 63 # 27-12", cod_men="0123", ret_esc="E",
-               planilla="400100", lot_esc="500200")
+               planilla="400100", lot_esc="500200", servicio="2", n_servicio="EXTRACTOS ")
     await fila("guia9901", 2, CARVAJAL, f, orden="123902", no_entidad="CARVAJAL TECNOLOGIA",
-               nombred="LUIS ROJAS", cod_men="0300", retorno="D", motivo="Rehusado")
+               nombred="LUIS ROJAS", cod_men="0300", retorno="D", motivo="Rehusado", servicio="32", n_servicio="CATALOGOS")
     await fila("guia9901", 3, "9003860999", f, orden="123950", no_entidad="BANCO CAJA SOCIAL",
                cod_men="0123", cod_sec="*DEV_ 22")
     await fila("guia9901", 4, "9003861000", f, orden="124500", no_entidad="BANCO CAJA SOCIAL")
@@ -91,6 +94,27 @@ async def test_columnas_derivadas_y_datos_descifrados(guias):
 
 
 @db
+async def test_n_servicio_sale_de_legacy_en_lugar_del_codigo(guias):
+    assert "servicio" not in svc.COLUMNAS and svc.COLUMNAS[1] == "n_servicio"
+    por_serial = {f["serial"]: f["n_servicio"] for f in await _por_cliente(123900, 124000)}
+    assert por_serial == {"9003860413": "EXTRACTOS", CARVAJAL: "CATALOGOS", "9003860999": None}
+
+
+@db
+async def test_n_servicio_vacio_sin_fila_confiable_en_legacy(guias):
+    # guia9902 no tiene la columna n_servicio
+    await fila("guia9902", 1, "9003862000", date(2026, 11, 2), orden="123960")
+    await correr()
+    # Guía creada por el ERP: sin fila en legacy
+    await _sql("INSERT INTO operacion.guias (serial, orden, origen) VALUES ('9003863000', '123961', 'erp')")
+    # El SCO compactó la tabla y el registro 1 ya es de otro serial
+    await _sql("UPDATE legacy.guia9901 SET serial = 'OTRO' WHERE _recno = 1")
+    por_serial = {f["serial"]: f["n_servicio"] for f in await _por_cliente(123900, 124000)}
+    assert por_serial == {"9003860413": None, CARVAJAL: "CATALOGOS", "9003860999": None,
+                          "9003862000": None, "9003863000": None}
+
+
+@db
 async def test_por_numero_y_registro_en_auditoria(client, guias):
     r = await client.post("/api/consulta-ordenes/por-numero", json={"ordenes": "123902\n124500, 999"})
     assert r.status_code == 200, r.text
@@ -106,6 +130,8 @@ async def test_excel_y_errores(client, guias):
     r = await client.get("/api/consulta-ordenes/por-cliente/excel",
                          params={"orden_desde": 123900, "orden_hasta": 124000, "cliente": "caja"})
     assert r.status_code == 200 and r.content[:2] == b"PK"
+    celdas = [v for f in load_workbook(BytesIO(r.content)).active.iter_rows(values_only=True) for v in f]
+    assert "n_servicio" in celdas and "EXTRACTOS" in celdas and "servicio" not in celdas
     r = await client.get("/api/consulta-ordenes/por-cliente", params={"orden_desde": 5, "orden_hasta": 1})
     assert r.status_code == 400
     r = await client.post("/api/consulta-ordenes/por-numero", json={"ordenes": "12x"})

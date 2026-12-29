@@ -8,7 +8,8 @@ operacion.guias (al día cada 10 min, desde 2025) y se le agregan:
   externo o lot_esc) y colum_ciudad;
 - lo que sabe el ERP de la guía (seriales_gestion): tipo de gestión, estado ERP y fecha de entrega;
 - el tiempo de entrega con el mismo cálculo de la pantalla Tiempo de Entrega (horas reales,
-  horas ajustadas, cumple ANS).
+  horas ajustadas, cumple ANS);
+- n_servicio (el nombre del servicio), que operacion.guias no tiene: se lee de legacy.guiaNNNN.
 
 Devuelve datos personales descifrados (nombre, identificación, dirección): quien llama registra
 la consulta en audit.accesos (S4) con `registrar`.
@@ -22,7 +23,7 @@ import pandas as pd
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.services import gestion_guias, guias_consulta
+from app.services import etl_guias, gestion_guias, guias_consulta
 from app.services import tiempo_entrega_service as te
 from app.services.cifrado_s6 import Llaves
 from app.services.excel_utils import construir_excel
@@ -37,7 +38,7 @@ ORDEN_NUM = "substring(btrim(g.orden) from '^-?[0-9]+')::bigint"
 _PERSONALES = ("nombred", "identdes", "dirdes1")
 
 _SELECT = f"""
-    SELECT g.no_entidad, g.servicio, g.orden, g.oficina,
+    SELECT g.no_entidad, g.orden, g.oficina, g.tabla_legacy, g.recno_legacy,
            {", ".join(f"CASE WHEN g.llave_version = :version THEN pgp_sym_decrypt(g.{c}_c, :llave) END AS {c}"
                       for c in _PERSONALES)},
            g.barrd1, g.ciudad1, g.dpto1, g.cod_sec, g.empresa, g.serial, g.f_grab, g.f_emi,
@@ -58,7 +59,7 @@ _SELECT = f"""
 
 # Columnas del informe, en el orden de ordenes_por_*.xlsx y después las que agrega el ERP.
 COLUMNAS = [
-    "no_entidad", "servicio", "orden", "identdes", "oficina", "nombred", "dirdes1", "barrd1",
+    "no_entidad", "n_servicio", "orden", "identdes", "oficina", "nombred", "dirdes1", "barrd1",
     "ciudad1", "dpto1", "cod_sec", "empresa", "f_grab", "serial", "f_emi", "comentario", "f_rad",
     "f_ven", "retorno", "f_ret", "cod_mot", "motivo", "lote", "ret_esc", "f_esc", "cod_esc",
     "mot_esc", "lot_esc", "imagen", "cod_men", "valor", "f_lleva", "planilla_guia", "costado",
@@ -96,7 +97,7 @@ def _texto(v):
     return v
 
 
-def armar_filas(crudas: list, courier_externo: set[int]) -> list[dict]:
+def armar_filas(crudas: list, courier_externo: set[int], n_servicios: dict[str, str]) -> list[dict]:
     """Filas de la consulta → filas del informe (ajustes del dashboard + tiempo de entrega)."""
     if not crudas:
         return []
@@ -107,6 +108,7 @@ def armar_filas(crudas: list, courier_externo: set[int]) -> list[dict]:
     filas = []
     for r, d in zip(crudas, df.to_dict("records")):
         fila = {c: _texto(d.get(c)) for c in COLUMNAS}
+        fila["n_servicio"] = n_servicios.get(r.serial)
         fila["valor"] = float(r.valor) if r.valor is not None else None
         fila["fecha_entrega"] = _fecha_hora(r.fecha_entrega)
         if r.fecha_entrega is not None:
@@ -121,6 +123,32 @@ def armar_filas(crudas: list, courier_externo: set[int]) -> list[dict]:
     return filas
 
 
+async def _n_servicios(c: AsyncConnection, crudas: list) -> dict[str, str]:
+    """Serial → n_servicio, de la fila de legacy de donde salió cada guía.
+
+    Las guías que creó el ERP no tienen fila en legacy y quedan sin nombre. El serial se compara
+    porque el SCO puede compactar la tabla y mover los registros antes de la siguiente corrida del ETL.
+    """
+    por_tabla: dict[str, dict[int, str]] = {}
+    for r in crudas:
+        if r.tabla_legacy is not None and r.recno_legacy is not None:
+            por_tabla.setdefault(r.tabla_legacy, {})[r.recno_legacy] = r.serial
+    if not por_tabla:
+        return {}
+    legacy = await etl_guias._tablas_legacy(c)
+    nombres: dict[str, str] = {}
+    for tabla, seriales in por_tabla.items():
+        if not {"serial", "n_servicio"} <= legacy.get(tabla, {}).keys():
+            continue
+        filas = await c.execute(text(f"""
+            SELECT _recno, btrim(serial::text), btrim(n_servicio::text)
+              FROM legacy.{etl_guias._id(tabla)}
+             WHERE _recno = ANY(:recnos) AND btrim(n_servicio::text) <> ''
+        """), {"recnos": list(seriales)})
+        nombres.update({serial: nombre for recno, serial, nombre in filas if seriales[recno] == serial})
+    return nombres
+
+
 async def _consultar(c: AsyncConnection, llaves: Llaves, donde: str, params: dict) -> list[dict]:
     params = {**params, "version": llaves.version, "llave": llaves.cifrado, "tope": MAX_FILAS + 1}
     crudas = (await c.execute(
@@ -128,7 +156,7 @@ async def _consultar(c: AsyncConnection, llaves: Llaves, donde: str, params: dic
     if len(crudas) > MAX_FILAS:
         raise DemasiadasFilas(f"La consulta pasa de {MAX_FILAS:,} guías: acota el rango de órdenes")
     courier_externo = await gestion_guias.cargar_courier_externo(c)
-    return armar_filas(crudas, courier_externo)
+    return armar_filas(crudas, courier_externo, await _n_servicios(c, crudas))
 
 
 def filtro_cliente(cliente: str) -> tuple[str, dict]:
