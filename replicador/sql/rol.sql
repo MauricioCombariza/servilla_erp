@@ -30,3 +30,6 @@ GRANT SELECT, INSERT ON puente.orden_resultado TO replicador;
 -- Arrastre de esas órdenes (migración 077), también cifrado
 GRANT SELECT, UPDATE (entregado_en) ON puente.arrastre_salida TO replicador;
 GRANT SELECT, INSERT ON puente.arrastre_resultado TO replicador;
+-- Planillas de ciudades (migración 081)
+GRANT SELECT, UPDATE (entregado_en) ON puente.ciudad_salida TO replicador;
+GRANT SELECT, INSERT ON puente.ciudad_resultado TO replicador;

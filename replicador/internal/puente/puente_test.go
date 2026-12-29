@@ -43,6 +43,10 @@ func preparar(t *testing.T) (*pgxpool.Pool, string) {
 			" creado_en timestamptz NOT NULL DEFAULT now(), entregado_en timestamptz)",
 		"CREATE TABLE " + e + ".arrastre_resultado (id integer PRIMARY KEY, linea text NOT NULL," +
 			" leido_en timestamptz NOT NULL DEFAULT now())",
+		"CREATE TABLE " + e + ".ciudad_salida (id integer PRIMARY KEY, archivo text NOT NULL," +
+			" creado_en timestamptz NOT NULL DEFAULT now(), entregado_en timestamptz)",
+		"CREATE TABLE " + e + ".ciudad_resultado (id integer PRIMARY KEY, linea text NOT NULL," +
+			" leido_en timestamptz NOT NULL DEFAULT now())",
 	} {
 		if _, err := pool.Exec(ctx, q); err != nil {
 			t.Fatal(err)
@@ -209,5 +213,49 @@ func TestArrastre(t *testing.T) {
 	}
 	if r.ArrastresResultados != 0 || avisos != 1 {
 		t.Fatalf("resultado: %+v, avisos %d", r, avisos)
+	}
+}
+
+func TestCiudades(t *testing.T) {
+	pool, esquema := preparar(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	avisos := 0
+	// Sin llave de órdenes: las planillas de ciudades van igual.
+	p := puente.Puente{Carpeta: puente.Local{Dir: dir}, Pool: pool, Esquema: esquema,
+		AlTerminar: func() { avisos++ }, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if _, err := pool.Exec(ctx, "INSERT INTO "+esquema+".ciudad_salida (id, archivo) VALUES (4, 'fis'), (5, 'otra')"); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "ci000005.apl"), []byte("otra"), 0o644) // ya la tomó el SCO
+	r, err := p.Ciclo(ctx)
+	if err != nil || r.CiudadesSubidas != 1 || avisos != 0 {
+		t.Fatalf("subida: %+v, %v, avisos %d", r, err, avisos)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "ci000004.txt")); err != nil || string(b) != "fis" {
+		t.Fatalf("ci000004.txt = %q, %v", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ci000005.txt")); err == nil {
+		t.Fatal("la 5 no se debía subir")
+	}
+	os.WriteFile(filepath.Join(dir, "ci000004.res"), []byte("OK|351900|1|0|0|Planilla creada\r\n"), 0o644)
+	for range 2 {
+		if _, err = p.Ciclo(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var linea string
+	pool.QueryRow(ctx, "SELECT linea FROM "+esquema+".ciudad_resultado WHERE id = 4").Scan(&linea)
+	if linea != "OK|351900|1|0|0|Planilla creada" || avisos != 1 {
+		t.Fatalf("resultado %q, avisos %d", linea, avisos)
+	}
+
+	// Si faltan sus tablas, las planillas-lleva siguen
+	if _, err := pool.Exec(ctx, "DROP TABLE "+esquema+".ciudad_salida; INSERT INTO "+esquema+
+		".lleva_salida (id, archivo) VALUES (9, 'x')"); err != nil {
+		t.Fatal(err)
+	}
+	if r, err = p.Ciclo(ctx); err != nil || r.Subidos != 1 {
+		t.Fatalf("sin tablas de ciudades: %+v, %v", r, err)
 	}
 }

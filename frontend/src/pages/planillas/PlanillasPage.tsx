@@ -21,6 +21,7 @@ import { gestionesApi, type RecalcularResult, type BloquearRangoResult, type Bul
 import { personalApi } from "@/api/personal";
 import { EstadisticasPlanillaSection } from "./EstadisticasPlanillaSection";
 import { PlanillaLlevaSection } from "./PlanillaLlevaSection";
+import { CrearPlanillaCiudadSection } from "./CrearPlanillaCiudadSection";
 import { PlanillasCiudadesSection } from "./PlanillasCiudadesSection";
 import { CurrencyCell } from "@/components/ui/CurrencyCell";
 import type { PlanillaResumen } from "@/types/domain";
@@ -1547,6 +1548,8 @@ export function PlanillasPage() {
       <PlanillaLlevaSection />
 
       {/* Planillas de ciudades: Excel y correo al courier */}
+      <CrearPlanillaCiudadSection />
+
       <PlanillasCiudadesSection />
 
       {/* Filtros */}

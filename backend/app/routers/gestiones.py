@@ -1,14 +1,18 @@
 import logging
 import smtplib
+from contextlib import contextmanager
 from datetime import date
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 from sqlalchemy import select
+from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import get_current_user, require_page
 from app.auth.sesiones import ip_de
+from app.config import settings
 from app.database import get_db
 from app.models.gestiones import SerialGestion
 from app.schemas.gestiones import (
@@ -32,7 +36,7 @@ from app.schemas.gestiones import (
     SerialGestionRead,
     SerialGestionUpdate,
 )
-from app.services import cifrado_s6, planilla_ciudades
+from app.services import cifrado_s6, planilla_ciudad_crear, planilla_ciudades
 from app.services.correo_envio import CorreoNoConfigurado
 from app.services.excel_utils import XLSX_MEDIA_TYPE
 from app.services.pendientes_entrega_service import Acceso
@@ -233,6 +237,84 @@ async def post_anular_envio_lleva(envio_id: int, db: AsyncSession = Depends(get_
         anulado = await anular_envio(await db.connection(), envio_id)
     except EnvioYaEnSco:
         raise HTTPException(status_code=409, detail="El envío ya está en el SCO: lo aplica el SCO")
+    if not anulado:
+        raise HTTPException(status_code=404, detail="Envío no encontrado o ya anulado")
+    await db.commit()
+
+
+# ── Planillas de ciudades: creación por el puente al SCO (menú `plan` → 1 → Lotes) ───
+
+class EnvioCiudadRequest(BaseModel):
+    cod_men: str = Field(pattern=r"^[0-9A-Za-z]{1,4}$")
+    # Van en un archivo de ancho fijo para el SCO: solo ASCII, sin saltos de línea
+    transporta: str = Field(pattern=rf"^[ -~]{{1,{planilla_ciudad_crear.ANCHO_TRANSPORTA}}}$")
+    num_guia: str = Field(pattern=rf"^[ -~]{{1,{planilla_ciudad_crear.ANCHO_GUIA}}}$")
+    lote_aj: str = Field(pattern=r"^[1-9][0-9]{0,5}$")
+    fis: list[Annotated[str, StringConstraints(pattern=r"^[0-9]{1,10}$")]] = Field(
+        max_length=planilla_ciudad_crear.MAX_FIS)
+
+    @field_validator("cod_men", "transporta", "num_guia", "lote_aj", mode="before")
+    @classmethod
+    def _limpio(cls, v):
+        return v.strip().upper() if isinstance(v, str) else v
+
+
+@contextmanager
+def _errores_ciudad():
+    try:
+        yield
+    except planilla_ciudad_crear.NoSePuede as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except EnvioVacio:
+        raise HTTPException(status_code=422, detail="No hay FIS ni sobres del Lote AJ para planillar")
+    except EnvioYaEnSco:
+        raise HTTPException(status_code=409, detail="La planilla ya está en el SCO: la aplica el SCO")
+    except ProgrammingError as e:
+        if getattr(e.orig, "sqlstate", "") == "42P01":
+            raise HTTPException(status_code=503, detail="Faltan tablas del SCO en la réplica (cajon, lote_adm o lote_apl)")
+        raise
+
+
+@router.get("/planillas/ciudades/fis/{fis}", response_model=planilla_ciudad_crear.Fis)
+async def get_fis_ciudad(fis: str, db: AsyncSession = Depends(get_db), _=_ciudades):
+    with _errores_ciudad():
+        return (await planilla_ciudad_crear.leer_fis(await db.connection(), [fis]))[0]
+
+
+@router.get("/planillas/ciudades/lote-ajuste/{lote}", response_model=planilla_ciudad_crear.LoteAjuste)
+async def get_lote_ajuste(lote: str, cod_men: str = Query(...), db: AsyncSession = Depends(get_db), _=_ciudades):
+    with _errores_ciudad():
+        return await planilla_ciudad_crear.lote_ajuste(await db.connection(), lote, cod_men.strip())
+
+
+class EnviosCiudad(BaseModel):
+    encendido: bool
+    envios: list[planilla_ciudad_crear.EnvioCiudad]
+
+
+@router.get("/planillas/ciudades/envios", response_model=EnviosCiudad)
+async def get_envios_ciudad(db: AsyncSession = Depends(get_db), _=_ciudades):
+    return EnviosCiudad(encendido=settings.planilla_ciudad_crear,
+                        envios=await planilla_ciudad_crear.listar(await db.connection()))
+
+
+@router.post("/planillas/ciudades/envios", response_model=planilla_ciudad_crear.EnvioCiudad, status_code=201)
+async def post_envio_ciudad(body: EnvioCiudadRequest, db: AsyncSession = Depends(get_db), user=_ciudades):
+    """Deja la planilla en el puente; plan_ciu.prg la aplica en el SCO y le pone el número."""
+    if not settings.planilla_ciudad_crear:
+        raise HTTPException(status_code=503, detail="La creación de planillas de ciudades está apagada")
+    with _errores_ciudad():
+        envio = await planilla_ciudad_crear.crear(
+            await db.connection(), body.cod_men, body.transporta, body.num_guia, body.lote_aj, body.fis,
+            user.get("id"))
+    await db.commit()
+    return envio
+
+
+@router.post("/planillas/ciudades/envios/{envio_id}/anular", status_code=204)
+async def post_anular_envio_ciudad(envio_id: int, db: AsyncSession = Depends(get_db), _=_ciudades):
+    with _errores_ciudad():
+        anulado = await planilla_ciudad_crear.anular(await db.connection(), envio_id)
     if not anulado:
         raise HTTPException(status_code=404, detail="Envío no encontrado o ya anulado")
     await db.commit()
