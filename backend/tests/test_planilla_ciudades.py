@@ -113,11 +113,14 @@ async def test_excel_y_registro(client, headers):
     assert 'filename="9971_333001_(20261229).xlsx"' in r.headers["content-disposition"]
     ws = load_workbook(io.BytesIO(r.content)).active
     assert [c.value for c in ws[1]] == [
-        "lote", "f_ret", "orden", "no_entidad", "n_servicio", "serial", "identdes", "oficina", "nombred",
-        "dirdes1", "barrd1", "ciudad1", "dpto1", "cod_sec", "teled1"]
+        "lote", "f_ret", "orden", "no_entidad", "n_servicio", "serial", "oficina", "nombred",
+        "dirdes1", "barrd1", "ciudad1", "dpto1", "cod_sec"]
     f = dict(zip([c.value for c in ws[1]], ws[2]))
     assert (f["lote"].value, f["f_ret"].value.date(), f["n_servicio"].value) == ("333001", HOY, "SOBRES")
-    assert (f["identdes"].value, f["nombred"].value, f["teled1"].value) == ("0012345", "ANA RUIZ", "3001234567")
+    assert f["nombred"].value == "ANA RUIZ"
+    # ni la cédula ni el teléfono salen, en ninguna columna
+    valores = {str(c.value) for fila in ws.iter_rows() for c in fila}
+    assert not valores & {"0012345", "3001234567"}
     assert f["dirdes1"].value == "=CL 1" and f["dirdes1"].data_type == "s"
     assert [(a["modo"], a["seriales"]) for a in await _accesos()] == [("excel", ["C1"])]
     assert (await client.get(f"{URL}/111720/excel", headers=headers)).status_code == 404
