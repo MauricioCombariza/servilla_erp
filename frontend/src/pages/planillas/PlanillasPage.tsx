@@ -21,6 +21,7 @@ import { gestionesApi, type RecalcularResult, type BloquearRangoResult, type Bul
 import { personalApi } from "@/api/personal";
 import { EstadisticasPlanillaSection } from "./EstadisticasPlanillaSection";
 import { PlanillaLlevaSection } from "./PlanillaLlevaSection";
+import { PlanillasCiudadesSection } from "./PlanillasCiudadesSection";
 import { CurrencyCell } from "@/components/ui/CurrencyCell";
 import type { PlanillaResumen } from "@/types/domain";
 import { X } from "lucide-react";
@@ -1544,6 +1545,9 @@ export function PlanillasPage() {
 
       {/* Opción 4 del menú `plan` del SCO (solo vista previa) */}
       <PlanillaLlevaSection />
+
+      {/* Planillas de ciudades: Excel y correo al courier */}
+      <PlanillasCiudadesSection />
 
       {/* Filtros */}
       <div className="bg-white rounded-xl border border-gray-200 p-4 mb-4 grid grid-cols-4 gap-3">
