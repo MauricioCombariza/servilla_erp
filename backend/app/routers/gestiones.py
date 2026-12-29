@@ -36,7 +36,7 @@ from app.schemas.gestiones import (
     SerialGestionRead,
     SerialGestionUpdate,
 )
-from app.services import cifrado_s6, planilla_ciudad_crear, planilla_ciudades
+from app.services import cifrado_s6, planilla_ciudad_crear, planilla_ciudad_ordenes, planilla_ciudades
 from app.services.correo_envio import CorreoNoConfigurado
 from app.services.excel_utils import XLSX_MEDIA_TYPE
 from app.services.pendientes_entrega_service import Acceso
@@ -271,7 +271,7 @@ def _errores_ciudad():
         raise HTTPException(status_code=409, detail="La planilla ya está en el SCO: la aplica el SCO")
     except ProgrammingError as e:
         if getattr(e.orig, "sqlstate", "") == "42P01":
-            raise HTTPException(status_code=503, detail="Faltan tablas del SCO en la réplica (cajon, lote_adm o lote_apl)")
+            raise HTTPException(status_code=503, detail="Faltan tablas del SCO en la réplica (cajon, planilla, lote_adm o lote_apl)")
         raise
 
 
@@ -285,6 +285,28 @@ async def get_fis_ciudad(fis: str, db: AsyncSession = Depends(get_db), _=_ciudad
 async def get_lote_ajuste(lote: str, cod_men: str = Query(...), db: AsyncSession = Depends(get_db), _=_ciudades):
     with _errores_ciudad():
         return await planilla_ciudad_crear.lote_ajuste(await db.connection(), lote, cod_men.strip())
+
+
+@router.get("/planillas/ciudades/cobertura/{cod_men}",
+            response_model=list[planilla_ciudad_ordenes.DepartamentoCubierto])
+async def get_cobertura_courier(cod_men: str, db: AsyncSession = Depends(get_db), _=_ciudades):
+    """Departamentos y ciudades que se le han mandado al courier en los últimos meses."""
+    with _errores_ciudad():
+        return planilla_ciudad_ordenes.cobertura(
+            await planilla_ciudad_ordenes.destinos(await db.connection()), cod_men.strip())
+
+
+class PorOrdenRequest(BaseModel):
+    cod_men: str = Field(pattern=r"^[0-9A-Za-z]{1,4}$")
+    ordenes: list[Annotated[str, StringConstraints(pattern=r"^[1-9][0-9]{0,5}$")]] = Field(
+        min_length=1, max_length=50)
+
+
+@router.post("/planillas/ciudades/por-orden", response_model=planilla_ciudad_ordenes.PorOrden)
+async def post_fis_por_orden(body: PorOrdenRequest, db: AsyncSession = Depends(get_db), _=_ciudades):
+    """Las FIS de esas órdenes que van a las ciudades del courier. Solo consulta."""
+    with _errores_ciudad():
+        return await planilla_ciudad_ordenes.por_orden(await db.connection(), body.cod_men, body.ordenes)
 
 
 class EnviosCiudad(BaseModel):

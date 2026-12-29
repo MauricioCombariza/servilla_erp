@@ -202,6 +202,24 @@ export interface FisCiudad {
   sobres: number;
 }
 
+/** FIS encontrada por la orden, con las ciudades a las que va. */
+export interface FisOrden extends FisCiudad {
+  departamento: string;
+  /** "TUNJA (12)" */
+  ciudades: string[];
+  /** Todas sus guías son del courier. Si no, `aviso` dice por qué. */
+  marcada: boolean;
+  aviso: string | null;
+}
+
+export interface FisPorOrden {
+  fis: FisOrden[];
+  otros: { cod_men: string | null; courier: string | null; fis: number; sobres: number }[];
+  en_envio: number;
+  sin_ficha: number;
+  sin_pendientes: string[];
+}
+
 export interface LoteAjuste {
   lote: string;
   sobres: number;
@@ -244,6 +262,12 @@ export interface ResultadoEnvioCiudades {
 
 export const gestionesApi = {
   fisCiudad: (fis: string) => api.get<FisCiudad>(`/gestiones/planillas/ciudades/fis/${encodeURIComponent(fis)}`),
+
+  coberturaCourier: (cod_men: string) =>
+    api.get<{ departamento: string; ciudades: string[] }[]>(`/gestiones/planillas/ciudades/cobertura/${encodeURIComponent(cod_men)}`),
+
+  fisPorOrden: (cod_men: string, ordenes: string[]) =>
+    api.post<FisPorOrden>("/gestiones/planillas/ciudades/por-orden", { cod_men, ordenes }),
 
   loteAjuste: (lote: string, cod_men: string) =>
     api.get<LoteAjuste>(`/gestiones/planillas/ciudades/lote-ajuste/${encodeURIComponent(lote)}`, { params: { cod_men } }),

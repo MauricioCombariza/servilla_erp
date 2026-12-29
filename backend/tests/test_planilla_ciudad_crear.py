@@ -1,4 +1,5 @@
 """Creación de planillas de ciudades por el puente (menú `plan` → 1 → Lotes)."""
+from datetime import date, timedelta
 from itertools import count
 
 import pytest
@@ -160,3 +161,79 @@ def test_leer_resultado():
     assert cc.leer_resultado("ERROR|351901|3|0|0|Linea 20: a|b")["mensaje"] == "Linea 20: a|b"
     assert cc.leer_resultado("ERROR|0|0|0|0|x")["planilla"] is None
     assert cc.leer_resultado("basura")["estado"] == "error"
+
+
+# ── Por orden (planilla_ciudad_ordenes) ──────────────────────────────────────────
+
+@pytest.fixture
+async def historia():
+    """9981 lleva Santander; 9982, Boyacá. Barbosa se la reparten: 30 % es de 9981."""
+    await _sql("DROP TABLE IF EXISTS legacy.planilla")
+    await _sql("""CREATE TABLE legacy.planilla (_borrado boolean NOT NULL DEFAULT false, planilla text, cod_men text,
+                  f_lleva date)""")
+    dia = date.today() - timedelta(days=20)
+    for num, cod, f in (("350001", "9981", dia), ("350002", "9982", dia), ("111000", "9982", dia),
+                        ("350003", "9982", date.today() - timedelta(days=400))):
+        await _sql("INSERT INTO legacy.planilla (planilla, cod_men, f_lleva) VALUES (:p, :c, :f)", p=num, c=cod, f=f)
+    for num, dpto, ciudad, n in (("350001", "SANTANDER", "BUCARAMANGA", 3), ("350001", "SANTANDER", "BARBOSA", 3),
+                                 ("350002", "BOYACA", "TUNJA", 4), ("350002", "SANTANDER", "BARBOSA", 7),
+                                 ("350003", "SANTANDER", "BUCARAMANGA", 50),   # muy vieja
+                                 ("111000", "SANTANDER", "BUCARAMANGA", 50)):  # de mensajero, no de ciudades
+        for _ in range(n):
+            await _guia_destino(num, dpto, ciudad, retorno="l")
+    yield
+    await _sql("DROP TABLE IF EXISTS legacy.planilla")
+
+
+async def _guia_destino(planilla, dpto, ciudad, *, retorno="i", orden="125001", sector="X"):
+    r = next(_recno)
+    await _sql("""INSERT INTO operacion.guias (serial, tabla_legacy, recno_legacy, hash_legacy, planilla, retorno,
+                                               orden, cod_sec, dpto1, ciudad1)
+                  VALUES (:s, 'guia9901', :r, 0, :p, :ret, :o, :sec, :d, :c)""",
+               s=f"D{r}", r=r, p=planilla, ret=retorno, o=orden, sec=sector, d=dpto, c=ciudad)
+
+
+async def _sector(fis, sector, *destinos, orden="124001"):
+    if fis:
+        await _fila("cajon", serial=fis, cod_sec=sector, orden=orden, no_entidad="CLIENTE", nro_imp_g=99, retorno="i")
+    for dpto, ciudad in destinos:
+        await _guia_destino("", dpto, ciudad, orden=orden, sector=sector)
+
+
+async def test_por_orden(client, headers, historia):
+    await _sector("0000000101", "_SANTAN", ("SANTANDER", "BUCARAMANGA"), ("SANTANDER", "Bucaramanga "))
+    await _sector("0000000102", "_SANTAN", ("SANTANDER", "GIRON"), orden="124002")       # nueva: manda el departamento
+    await _sector("0000000103", "_BARBO", ("SANTANDER", "BARBOSA"))                      # la comparten
+    await _sector("0000000104", "_MIXTO", ("SANTANDER", "BUCARAMANGA"), ("BOYACA", "TUNJA"))
+    await _sector("0000000105", "_BOYACA", ("BOYACA", "TUNJA"))                          # de otro courier
+    await _sector("0000000106", "012A", ("BOGOTA", "BOGOTA"))                            # nadie la lleva
+    await _sector(None, "_BUCAR", ("SANTANDER", "BUCARAMANGA"))                          # sin ficha
+    await _sector("0000000107", "_SANTAN")                                              # ficha reimpresa del mismo sector
+    r = await client.post(f"{URL}/por-orden", headers=headers,
+                          json={"cod_men": "9981", "ordenes": ["124001", "124002", "124003", "124001"]})
+    assert r.status_code == 200, r.text
+    d = r.json()
+    fis = {f["fis"]: f for f in d["fis"]}
+    # Girón: el departamento lo lleva más 9982 por Barbosa (7 contra 6), así que no sale marcada
+    assert {k: f["marcada"] for k, f in fis.items()} == {
+        "0000000107": True, "0000000102": False, "0000000103": False, "0000000104": False}
+    assert (fis["0000000107"]["sobres"], fis["0000000107"]["entidad"]) == (2, "CLIENTE")
+    assert sorted(fis["0000000104"]["ciudades"]) == ["BUCARAMANGA (1)", "TUNJA (1)"]
+    assert "9982" in fis["0000000103"]["aviso"] and "9982" in fis["0000000104"]["aviso"]
+    assert {(o["cod_men"], o["fis"], o["sobres"]) for o in d["otros"]} == {("9982", 1, 1), (None, 1, 1)}
+    assert (d["sin_ficha"], d["sin_pendientes"], d["en_envio"]) == (1, ["124003"], 0)
+
+    # Las marcadas se mandan igual que las leídas con la pistola, y ya no vuelven a salir
+    r = await client.post(f"{URL}/envios", headers=headers, json=CUERPO | {"fis": ["0000000107"]})
+    assert r.status_code == 201, r.text
+    d = (await client.post(f"{URL}/por-orden", headers=headers, json={"cod_men": "9981", "ordenes": ["124001"]})).json()
+    assert "0000000107" not in {f["fis"] for f in d["fis"]} and d["en_envio"] == 1
+
+
+async def test_cobertura_y_validacion(client, headers, historia):
+    r = await client.get(f"{URL}/cobertura/9981", headers=headers)
+    assert r.json() == [{"departamento": "SANTANDER", "ciudades": ["BARBOSA", "BUCARAMANGA"]}]
+    assert (await client.get(f"{URL}/cobertura/9999", headers=headers)).json() == []
+    for ordenes in ([], ["12A"], ["1234567"]):
+        r = await client.post(f"{URL}/por-orden", headers=headers, json={"cod_men": "9981", "ordenes": ordenes})
+        assert r.status_code == 422
