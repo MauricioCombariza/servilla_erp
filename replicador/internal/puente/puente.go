@@ -13,6 +13,8 @@
 //     trae datos personales: en Postgres está cifrado y se borra al llegar el resultado.
 //  5. Y con el arrastre de esas órdenes (arNNNNNN, tablas arrastre_*), después de ellas: el
 //     aplicador necesita la orden ya ingresada. Al terminar uno, se adelanta la réplica (AlTerminar).
+//  6. Y con las planillas de ciudades (ciNNNNNN, tablas ciudad_*), sin cifrar: no traen datos personales.
+//     Al llegar un resultado también se adelanta la réplica, para poder mandarla al courier.
 //
 // El replicador solo escribe en el esquema puente y en esa carpeta del SCO.
 // Ver actualizacion_programa/docs/puente_planilla_lleva.md.
@@ -47,7 +49,7 @@ type Puente struct {
 	Esquema string // "puente"
 	// Llave de orden_salida.archivo_c. Vacía: no se llevan órdenes, solo planillas.
 	LlaveOrdenes string
-	// Se llama cuando llega el resultado de un arrastre: la orden quedó lista para imprimir.
+	// Se llama cuando llega el resultado de un arrastre o de una planilla de ciudades: adelanta la réplica.
 	AlTerminar func()
 	Log        *slog.Logger
 }
@@ -58,6 +60,8 @@ type Resumen struct {
 	OrdenesResultados   int
 	ArrastresSubidos    int
 	ArrastresResultados int
+	CiudadesSubidas     int
+	CiudadesResultados  int
 	Latido              string
 }
 
@@ -71,6 +75,7 @@ var (
 	canalLleva    = canal{"ll", "lleva_salida", "lleva_resultado", false}
 	canalOrdenes  = canal{"or", "orden_salida", "orden_resultado", true}
 	canalArrastre = canal{"ar", "arrastre_salida", "arrastre_resultado", true}
+	canalCiudades = canal{"ci", "ciudad_salida", "ciudad_resultado", false}
 )
 
 func (c canal) base(id int) string { return fmt.Sprintf("%s%06d", c.prefijo, id) }
@@ -111,6 +116,7 @@ func (p Puente) Ciclo(ctx context.Context) (Resumen, error) {
 	if r.Resultados, err = p.resultados(ctx, canalLleva); err != nil {
 		return r, err
 	}
+	p.ciudades(ctx, &r)
 	if r.Latido, err = p.latido(ctx); err != nil || p.LlaveOrdenes == "" {
 		return r, err
 	}
@@ -131,6 +137,20 @@ func (p Puente) Ciclo(ctx context.Context) (Resumen, error) {
 		p.AlTerminar()
 	}
 	return r, nil
+}
+
+// ciudades no devuelve el error: un problema aquí no frena las planillas-lleva ni las órdenes.
+func (p Puente) ciudades(ctx context.Context, r *Resumen) {
+	var err error
+	if r.CiudadesSubidas, err = p.subir(ctx, canalCiudades); err == nil {
+		r.CiudadesResultados, err = p.resultados(ctx, canalCiudades)
+	}
+	if err != nil && ctx.Err() == nil {
+		p.Log.Error("puente: planillas de ciudades", "error", err)
+	}
+	if r.CiudadesResultados > 0 && p.AlTerminar != nil {
+		p.AlTerminar()
+	}
 }
 
 func (p Puente) subir(ctx context.Context, c canal) (int, error) {

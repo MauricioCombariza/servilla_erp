@@ -104,6 +104,9 @@ class Settings(BaseSettings):
     ingreso_ordenes_prueba: bool = True
     # Correr arrastre al ingresar la orden. Encender solo con arr_erp.prg y el replicador nuevo instalados
     ingreso_arrastre: bool = False
+    # Crear planillas de ciudades (planilla_ciudad_crear.py). Encender solo con plan_ciu.prg y el replicador
+    # nuevo instalados
+    planilla_ciudad_crear: bool = False
     # Histórico del SCO de cada destino. El de los clientes generales cambia con el año
     ingreso_historico_general: str = "2601"
     ingreso_historico_bcs: str = "8853"

@@ -193,6 +193,49 @@ export interface PlanillaCiudad {
   enviada_a: string | null;
 }
 
+/** Ficha de cajonera (FIS): un sector de una orden, listo para planillar. */
+export interface FisCiudad {
+  fis: string;
+  cod_sec: string;
+  orden: string;
+  entidad: string;
+  sobres: number;
+}
+
+export interface LoteAjuste {
+  lote: string;
+  sobres: number;
+  /** Del courier, que ya no están en ese lote: no se planillan. */
+  ya_salieron: number;
+}
+
+/** Planilla de ciudades creada en el ERP: plan_ciu.prg la aplica en el SCO y le pone el número. */
+export interface EnvioCiudad {
+  id: number;
+  cod_men: string;
+  courier: string | null;
+  transporta: string;
+  num_guia: string;
+  lote_aj: string;
+  fis: number;
+  sobres: number;
+  creado_en: string;
+  estado: EnvioLleva["estado"];
+  planilla: string | null;
+  sobres_fis: number | null;
+  sobres_aj: number | null;
+  omitidas: number | null;
+  mensaje: string | null;
+}
+
+export interface CrearPlanillaCiudad {
+  cod_men: string;
+  transporta: string;
+  num_guia: string;
+  lote_aj: string;
+  fis: string[];
+}
+
 export interface ResultadoEnvioCiudades {
   correos: number;
   enviadas: string[];
@@ -200,6 +243,17 @@ export interface ResultadoEnvioCiudades {
 }
 
 export const gestionesApi = {
+  fisCiudad: (fis: string) => api.get<FisCiudad>(`/gestiones/planillas/ciudades/fis/${encodeURIComponent(fis)}`),
+
+  loteAjuste: (lote: string, cod_men: string) =>
+    api.get<LoteAjuste>(`/gestiones/planillas/ciudades/lote-ajuste/${encodeURIComponent(lote)}`, { params: { cod_men } }),
+
+  enviosCiudad: () => api.get<{ encendido: boolean; envios: EnvioCiudad[] }>("/gestiones/planillas/ciudades/envios"),
+
+  crearEnvioCiudad: (body: CrearPlanillaCiudad) => api.post<EnvioCiudad>("/gestiones/planillas/ciudades/envios", body),
+
+  anularEnvioCiudad: (id: number) => api.post(`/gestiones/planillas/ciudades/envios/${id}/anular`),
+
   planillasCiudades: (fecha: string) =>
     api.get<{ configurado: boolean; planillas: PlanillaCiudad[] }>("/gestiones/planillas/ciudades", { params: { fecha } }),
 

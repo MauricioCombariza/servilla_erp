@@ -8,7 +8,7 @@ function lista(texto: string): string[] {
   return texto.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
 }
 
-const ESTADO: Record<EnvioLleva["estado"], { texto: string; clase: string }> = {
+export const ESTADO: Record<EnvioLleva["estado"], { texto: string; clase: string }> = {
   en_cola: { texto: "en cola", clase: "bg-gray-100 text-gray-700" },
   en_sco: { texto: "en el SCO", clase: "bg-blue-100 text-blue-800" },
   aplicado: { texto: "aplicada", clase: "bg-green-100 text-green-800" },
@@ -17,7 +17,7 @@ const ESTADO: Record<EnvioLleva["estado"], { texto: string; clase: string }> = {
   anulado: { texto: "anulada", clase: "bg-gray-100 text-gray-400" },
 };
 
-const EN_CURSO: EnvioLleva["estado"][] = ["en_cola", "en_sco"];
+export const EN_CURSO: EnvioLleva["estado"][] = ["en_cola", "en_sco"];
 
 /**
  * Opción 4 del menú `plan` del SCO ("Planilla-LLevas Operadores", plan_fis.prg), solo consulta:
