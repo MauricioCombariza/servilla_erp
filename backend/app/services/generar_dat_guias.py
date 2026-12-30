@@ -10,7 +10,8 @@ mismas columnas y mismo formato, para que los .dat salgan iguales byte a byte.
 - `dir_pred`, `barrd1`, `ciudad1`… van en claro, como en histo.
 - `f_emi` sale como en histo ('YYYY.MM.DD'); `courrier` sale de datos_cliente (guia8853).
 - Una fila por serial (en operacion.guias el serial es único); en histo puede haber repetidos y
-  los servicios se quedan con la última. Orden de las filas: el del legado (tabla y registro).
+  los servicios se quedan con la última. Orden de las filas: el del legado (tabla y registro);
+  en las órdenes del ERP, el de ingreso (secuencia).
 
 La orden se busca por su número (índice ix_guias_orden_num, migración 073), igual que la
 consulta de órdenes.
@@ -38,7 +39,7 @@ _SQL = text("""
            orden, retorno, ret_esc, motivo, cod_sec, f_emi
       FROM operacion.guias
      WHERE (substring(btrim(orden) from '^-?[0-9]+')::bigint) = :n
-     ORDER BY tabla_legacy, recno_legacy
+     ORDER BY tabla_legacy, recno_legacy, secuencia, serial
 """)
 
 

@@ -34,6 +34,7 @@ from app.schemas.ingreso_ordenes import (
 )
 from app.services import cifrado_s6, guias_consulta, impresion_guias, ingreso_arrastre, ingreso_directo
 from app.services import ingreso_ordenes as svc
+from app.services.arrastre import SinClaves
 from app.services.escritura_guias import EscrituraApagada
 from app.services.ingreso_importador import ArchivoInvalido, Fila, layout_de, leer, revisar
 from app.services.ingreso_reglas import fecha_radicacion
@@ -161,7 +162,7 @@ async def crear(body: CrearEntrada, db: AsyncSession = Depends(get_db), usuario:
         ingreso = await svc.crear(c, e, filas, sectores=sectores, llaves=llaves, llave_salida=llave_salida,
                                   usuario_id=usuario.get("id"), archivo_nombre=body.archivo_nombre,
                                   archivo_sha256=body.archivo_sha256, directa=directa)
-    except (SinContador, SerieAgotada) as err:
+    except (SinContador, SerieAgotada, SinClaves) as err:
         raise HTTPException(status_code=409, detail=str(err))
     except svc.OrdenRepetida as err:
         raise HTTPException(status_code=409, detail=str(err))

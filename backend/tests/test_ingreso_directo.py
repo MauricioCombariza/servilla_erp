@@ -6,7 +6,7 @@ from sqlalchemy import text
 
 from app.config import settings
 from app.services import arrastre as a
-from app.services import impresion_guias, ingreso_directo, numeracion
+from app.services import cifrado_s6, impresion_guias, ingreso_directo, numeracion
 from app.services.ingreso_reglas import digito_verificador
 from tests.test_arrastre import BASE, ant
 from tests.test_ingreso_api import api, crear, filas  # noqa: F401  (api es la fixture)
@@ -46,6 +46,15 @@ async def _devuelta_dos_veces(db, nombre="ANA MUNOZ"):
     for n, mes in enumerate((9, 11), start=1):
         await db.execute(text("""INSERT INTO legacy.guia9801 VALUES (:n, false, :f, 'CLIENTE X', '123', :d, 'D', '1',
             'D', '1', 'CL 10 20 30 SUR', 'CL 10 20 30 SUR', '')"""), {"n": n, "f": date(2025, mes, 3), "d": nombre})
+
+
+    await db.execute(text(f"""
+        INSERT INTO operacion.guias (serial, tabla_legacy, recno_legacy, hash_legacy, f_emi, no_entidad, retorno, cod_mot,
+               ret_esc, cod_esc, dirdes1_c, dir_ori_c, cod_sec, llave_version, clave_arrastre)
+        SELECT 'H' || _recno, 'guia9801', _recno, 0, f_emi, no_entidad, retorno, cod_mot, ret_esc, cod_esc,
+               pgp_sym_encrypt(dirdes1, :k), pgp_sym_encrypt(dir_ori, :k), cod_sec, 's6v1',
+               {cifrado_s6.sql_clave_arrastre('no_entidad', 'identdes', 'nombred')} FROM legacy.guia9801"""),
+                     {**LLAVE, "llave_indice": cifrado_s6.cargar().indice})
 
 
 async def _guias(db, orden="900100"):
@@ -108,6 +117,16 @@ async def test_sin_serie_no_deja_nada(directo):
     await db.execute(text("DELETE FROM operacion.contadores"))
     r = await crear(directo)
     assert r.status_code == 409, r.text
+
+
+async def test_queda_con_clave_y_no_ingresa_si_faltan_claves(directo):
+    _, _, db = directo
+    assert (await crear(directo)).status_code == 201
+    g = (await _guias(db))[0]
+    assert g.clave_arrastre == cifrado_s6.clave_arrastre(cifrado_s6.cargar(), "CLIENTE X", "123", "ANA MUNOZ")
+    await db.execute(text("UPDATE operacion.guias SET clave_arrastre = NULL WHERE serial = :s"), {"s": g.serial})
+    r = await crear(directo, numero=900101)
+    assert r.status_code == 409 and "clave del arrastre" in r.json()["detail"]
 
 
 async def test_devolucion_se_propone_y_no_se_imprime_sin_decidir(directo):

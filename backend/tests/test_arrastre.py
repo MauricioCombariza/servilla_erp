@@ -8,7 +8,9 @@ from sqlalchemy import text
 from app.config import settings
 from app.database import AsyncSessionLocal
 from app.services import arrastre as a
+from app.services import cifrado_s6
 from scripts import comparar_arrastre
+from tests.test_etl_guias import LLAVES
 
 BASE = a.Guia(secuencia="1", no_entidad="BANCO X", identdes="123", nombred="ANA", dirdes1="CL 10 20 30",
               dir_ori="CLL 10 20 30", ciudad1="BOGOTA", cod_sec="A 5, 8", dir_num="1" * 18)
@@ -154,6 +156,20 @@ async def db():
         await s.rollback()
 
 
+async def a_guias(s) -> None:
+    """Lo que hace el ETL con las tablas inventadas: cifradas y con la clave ciega."""
+    await s.execute(text("DELETE FROM operacion.guias"))
+    for t in TABLAS[:4]:
+        await s.execute(text(f"""
+            INSERT INTO operacion.guias (serial, tabla_legacy, recno_legacy, hash_legacy, no_entidad, f_emi, retorno,
+                   cod_mot, ret_esc, cod_esc, cod_sec, dirdes1_c, dir_ori_c, llave_version, clave_arrastre)
+            SELECT '{t}-' || _recno, '{t}', _recno, 0, no_entidad, f_emi, retorno, cod_mot, ret_esc, cod_esc, cod_sec,
+                   pgp_sym_encrypt(dirdes1, :llave), pgp_sym_encrypt(dir_ori, :llave), :version,
+                   {cifrado_s6.sql_clave_arrastre('no_entidad', 'identdes', 'nombred')}
+              FROM legacy.{t} WHERE NOT _borrado"""),
+                        {"llave": LLAVES.cifrado, "llave_indice": LLAVES.indice, "version": LLAVES.version})
+
+
 async def poner(s, tabla: str, recno: int, f_emi: date, estado: str = "l75E50", **otros) -> None:
     fila = {"_recno": recno, "f_emi": f_emi, "retorno": estado[0], "cod_mot": estado[1:3].strip(), "ret_esc": estado[3],
             "cod_esc": estado[4:6].strip(), "no_entidad": BASE.no_entidad, "identdes": BASE.identdes,
@@ -163,7 +179,10 @@ async def poner(s, tabla: str, recno: int, f_emi: date, estado: str = "l75E50", 
 
 
 async def hist(s, modo: str, historico: str = "8853", f_emi: date = date(2026, 1, 20)):
-    h = await a.historia(s, [BASE, replace(BASE, secuencia="2")], modo=modo, historico=historico, f_emi=f_emi)
+    if modo == "meses":
+        await a_guias(s)
+    h = await a.historia(s, [BASE, replace(BASE, secuencia="2")], modo=modo, historico=historico, f_emi=f_emi,
+                         llaves=LLAVES)
     return tuple((x.f_emi, x.retorno) for x in h.get(BASE.llave, (a.NADA, a.NADA)))
 
 
@@ -200,6 +219,24 @@ async def test_historia_no_mezcla_personas(db):
     await poner(db, "guia8853", 1, date(2025, 12, 5), nombred="LUIS")
     await poner(db, "guia8853", 2, date(2025, 12, 5), identdes=None)
     assert await hist(db, "meses") == ((None, ""), (None, ""))
+
+
+@solo_pruebas
+async def test_historia_con_guias_del_erp(db):
+    """La del ERP cuenta como cualquier otra y, el mismo día, va primero; se descifran sus direcciones."""
+    await poner(db, "guia8853", 1, date(2025, 11, 5), "D 1l75", dirdes1="CR 1 2 3", dir_ori=None)
+    await poner(db, "guia8853", 2, date(2025, 12, 5), "D 2l75")
+    await a_guias(db)
+    await db.execute(text("""INSERT INTO operacion.guias (serial, origen, f_emi, retorno, llave_version, clave_arrastre)
+        VALUES ('E1', 'erp', '2025-12-05', 'j', :v, :c)"""),
+                     {"v": LLAVES.version, "c": cifrado_s6.clave_arrastre(LLAVES, *BASE.llave)})
+    async def leer():
+        return (await a.historia(db, [BASE], modo="meses", historico="2601", f_emi=date(2026, 1, 20), llaves=LLAVES))[BASE.llave]
+    viejo, reciente = await leer()
+    assert (viejo.dirdes1, viejo.dir_ori, viejo.cod_mot) == ("CR 1 2 3", "", "1") and reciente.retorno == "j"
+    await db.execute(text("UPDATE operacion.guias SET clave_arrastre = NULL WHERE serial = 'E1'"))
+    with pytest.raises(a.SinClaves):  # no se calcula con la historia a medias
+        await leer()
 
 
 @solo_pruebas
@@ -249,7 +286,8 @@ async def test_comparador(db, tmp_path, capsys):
             await poner(db, "guia8853", n, date(anio, mes, 1), "D 1l75", identdes=quien)
     await db.execute(text("UPDATE legacy.guia8853 SET est_his = '09D 1l75=01D 1l75=' WHERE _recno = 104"))
 
-    r = await comparar_arrastre.comparar(db, 900777)
+    await a_guias(db)
+    r = await comparar_arrastre.comparar(db, 900777, LLAVES)
     assert r.guias == 4 and r.faltan == [] and r.campos == comparar_arrastre.CAMPOS
     assert {c: r.distintas(c) for c in r.campos} == {c: [] for c in r.campos}
     assert [g.cod_sec for g in r.sco] == ["A 5, 8", "*DEV_ 1", "A 5, 8", "A 5, 8"]
@@ -263,7 +301,7 @@ async def test_comparador(db, tmp_path, capsys):
     await comparar_arrastre.estructura(db)
     assert "*DEV_3" in capsys.readouterr().out
     with pytest.raises(comparar_arrastre.NoSePuede):
-        await comparar_arrastre.comparar(db, 900778)
+        await comparar_arrastre.comparar(db, 900778, LLAVES)
 
 
 def test_por_que_difiere_la_historia():
