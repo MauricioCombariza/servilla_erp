@@ -65,6 +65,7 @@ services:
       INGRESO_ORDENES_PRUEBA: ${INGRESO_ORDENES_PRUEBA:-true}
       INGRESO_ARRASTRE: ${INGRESO_ARRASTRE:-false}
       PLANILLA_CIUDAD_CREAR: ${PLANILLA_CIUDAD_CREAR:-false}
+      ESCRITURA_DIRECTA: ${ESCRITURA_DIRECTA:-no}
       # Histórico del año para los clientes generales: cambia cuando el SCO abre guia2701
       INGRESO_HISTORICO_GENERAL: ${INGRESO_HISTORICO_GENERAL:-2601}
       # Llave del script de revisión de correos: solo sube propuestas a Seguimiento > Desde correo.
