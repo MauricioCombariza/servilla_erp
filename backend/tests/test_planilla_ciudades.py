@@ -155,6 +155,43 @@ async def test_enviar_agrupa_omite_y_no_repite(client, headers):
     assert r.json()["enviadas"] == ["333001"] and len(SMTPFalso.enviados) == 2
 
 
+async def test_enviar_con_otra_fecha(client, headers):
+    await planilla("333001", "9971")
+    await planilla("333005", "9974")                       # su correo falla
+    await guia("C1", "333001")
+    await guia("C5", "333005")
+    r = await client.post(f"{URL}/enviar", headers=headers,
+                          json={"planillas": ["333001", "333005"], "fecha_envio": "2027-01-04"})
+    assert r.status_code == 200 and r.json()["enviadas"] == ["333001"], r.text
+    [msg] = SMTPFalso.enviados
+    [adjunto] = msg.iter_attachments()
+    assert adjunto.get_filename() == "9971_333001_(20270104).xlsx"
+    ws = load_workbook(io.BytesIO(adjunto.get_content())).active
+    assert ws["B1"].value == "f_ret" and ws["B2"].value.date() == date(2027, 1, 4)
+    for tipo in ("html", "plain"):
+        cuerpo = msg.get_body((tipo,)).get_content()
+        assert "2027-01-04" in cuerpo and "2026-12-29" not in cuerpo
+    async with AsyncSessionLocal() as db:
+        fechas = (await db.execute(text("SELECT fecha_envio FROM operacion.planilla_ciudad_correos"))).scalars().all()
+    assert fechas == [date(2027, 1, 4)] * 2                # también queda en el que falló
+
+    # la lista sigue saliendo por el día de creación
+    lista = (await client.get(URL, params={"fecha": HOY.isoformat()}, headers=headers)).json()["planillas"]
+    assert [(p["f_lleva"], p["enviada_con_fecha"]) for p in lista] == [("2026-12-29", "2027-01-04"), ("2026-12-29", None)]
+    otra = (await client.get(URL, params={"fecha": "2027-01-04"}, headers=headers)).json()["planillas"]
+    assert otra == []
+
+
+async def test_excel_con_otra_fecha(client, headers):
+    await planilla("333001", "9971")
+    await guia("C1", "333001")
+    r = await client.get(f"{URL}/333001/excel", params={"fecha_envio": "2026-12-30"}, headers=headers)
+    assert r.status_code == 200 and "(20261230).xlsx" in r.headers["content-disposition"]
+    assert load_workbook(io.BytesIO(r.content)).active["B2"].value.date() == date(2026, 12, 30)
+    r = await client.get(f"{URL}/333001/excel", params={"fecha_envio": "30/12/2026"}, headers=headers)
+    assert r.status_code == 422
+
+
 async def test_sin_correo_configurado_no_descifra(client, headers, monkeypatch):
     monkeypatch.setattr(settings, "correo_envio_pass", "")
     await planilla("333001", "9971")
