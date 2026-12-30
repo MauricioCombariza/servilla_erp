@@ -71,14 +71,14 @@ _PENDIENTES = f"""
 
 # Guías abiertas de cada planilla escaneada en /planillas: las que aún no se cierran en el legado.
 _ABIERTAS_POR_PLANILLA = f"""
-    SELECT sg.planilla, count(DISTINCT g.serial) AS abiertas
+    SELECT sg.planilla, sg.cod_men, count(DISTINCT g.serial) AS abiertas
       FROM seriales_gestion sg
       JOIN operacion.guias g ON g.serial = sg.serial
      WHERE sg.planilla = ANY(:planillas)
-       AND sg.cod_men = :cod_men
+       AND sg.cod_men = ANY(:codigos)
        AND sg.estado != 'anulado'
        AND {ABIERTA}
-     GROUP BY sg.planilla
+     GROUP BY sg.planilla, sg.cod_men
 """
 
 # Descifra solo si la fila está cifrada con la llave cargada (igual que guias_consulta._SELECT)
@@ -102,15 +102,17 @@ async def pendientes(c: AsyncConnection, codigos: list[int], corte: date) -> lis
     return [dict(f._mapping) for f in filas]
 
 
-async def abiertas_por_planilla(c: AsyncConnection, cod_men: str, planillas: list[str]) -> dict[str, int]:
-    """{planilla: guías aún pendientes en el legado}; las planillas en cero no aparecen."""
+async def abiertas_por_planilla(
+    c: AsyncConnection, codigos: list[str], planillas: list[str],
+) -> dict[tuple[str, str], int]:
+    """{(planilla, cod_men): guías aún pendientes en el legado}; las que están en cero no aparecen."""
     if not planillas:
         return {}
     filas = await c.execute(text(_ABIERTAS_POR_PLANILLA), {
-        "planillas": list(planillas), "cod_men": cod_men,
+        "planillas": list(planillas), "codigos": list(codigos),
         "inicio": PENDIENTES_ORDEN_INICIO, "fin": PENDIENTES_ORDEN_FIN,
     })
-    return {f.planilla: f.abiertas for f in filas}
+    return {(f.planilla, f.cod_men): f.abiertas for f in filas}
 
 
 async def descifrar(c: AsyncConnection, llaves: Llaves, seriales: list[str]) -> dict[str, tuple[str | None, str | None]]:

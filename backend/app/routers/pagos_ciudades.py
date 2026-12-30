@@ -1,7 +1,7 @@
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select, text
+from sqlalchemy import delete, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import require_page, require_role
@@ -17,6 +17,7 @@ from app.schemas.pagos_ciudades import (
     PrefacturaCourierCreate,
     PrefacturaCourierRead,
     RegistrarFacturaRequest,
+    UnificarPrefacturasRequest,
 )
 from app.services import pendientes_guias
 
@@ -29,7 +30,7 @@ _PLANILLAS_EN_RANGO_SQL = """
     SELECT DISTINCT sg.planilla
     FROM seriales_gestion sg
     JOIN personal p ON p.codigo = sg.cod_men
-    WHERE sg.cod_men = :cod_mensajero
+    WHERE sg.cod_men = ANY(:codigos)
       AND p.tipo_personal IN ('courier_externo', 'transportadora')
       AND sg.estado != 'anulado'
       AND sg.f_esc BETWEEN :desde AND :hasta
@@ -54,13 +55,33 @@ _PLANILLAS_BASE_SQL = """
         COALESCE(SUM(sg.precio_mensajero), 0)                                  AS valor_total
     FROM seriales_gestion sg
     JOIN personal p ON p.codigo = sg.cod_men
-    WHERE sg.cod_men = :cod_mensajero
+    WHERE sg.cod_men = ANY(:codigos)
       AND p.tipo_personal IN ('courier_externo', 'transportadora')
       AND sg.estado != 'anulado'
       AND sg.planilla = ANY(:planillas)
     GROUP BY sg.planilla, sg.cod_men
-    ORDER BY MIN(sg.f_esc)
+    ORDER BY MIN(sg.f_esc), sg.planilla, sg.cod_men
 """
+
+# Códigos del mismo courier: un proveedor con varias sucursales (Domina) tiene un código por
+# sucursal y el mismo nombre en todas.
+_CODIGOS_GRUPO_SQL = """
+    SELECT g.codigo
+    FROM personal p
+    JOIN personal g ON lower(trim(g.nombre_completo)) = lower(trim(p.nombre_completo))
+    WHERE p.codigo = :cod
+      AND p.tipo_personal IN ('courier_externo', 'transportadora')
+      AND g.tipo_personal IN ('courier_externo', 'transportadora')
+      AND (g.activo OR g.codigo = p.codigo)
+    ORDER BY g.codigo
+"""
+
+
+async def _codigos_a_facturar(db: AsyncSession, cod_mensajero: str, unificar: bool) -> list[str]:
+    if not unificar:
+        return [cod_mensajero]
+    codigos = (await db.execute(text(_CODIGOS_GRUPO_SQL), {"cod": cod_mensajero})).scalars().all()
+    return list(codigos) or [cod_mensajero]
 
 
 async def _planillas_ya_incluidas(db: AsyncSession, planillas: list[str]) -> dict[str, int]:
@@ -84,11 +105,23 @@ async def _nombres_mensajeros(db: AsyncSession, codigos: set[str]) -> dict[str, 
     return {r.codigo: r.nombre_completo for r in rows}
 
 
+def _codigos_prefactura(pf: PrefacturaCourier) -> list[str]:
+    return sorted({pl.cod_mensajero or pf.cod_mensajero for pl in pf.planillas}) or [pf.cod_mensajero]
+
+
+async def _codigos_por_prefactura(db: AsyncSession, ids: set[int]) -> dict[int, list[str]]:
+    if not ids:
+        return {}
+    pfs = (await db.execute(select(PrefacturaCourier).where(PrefacturaCourier.id.in_(ids)))).scalars().all()
+    return {pf.id: _codigos_prefactura(pf) for pf in pfs}
+
+
 def _prefactura_to_read(pf: PrefacturaCourier, nombre: str | None) -> PrefacturaCourierRead:
     valor_ajustado = float(pf.valor_ajustado) if pf.valor_ajustado is not None else None
     return PrefacturaCourierRead(
         id=pf.id,
         cod_mensajero=pf.cod_mensajero,
+        codigos=_codigos_prefactura(pf),
         mensajero_nombre=nombre,
         fecha_generacion=pf.fecha_generacion,
         periodo_desde=pf.periodo_desde,
@@ -109,11 +142,14 @@ def _prefactura_to_read(pf: PrefacturaCourier, nombre: str | None) -> Prefactura
     )
 
 
-def _cxp_to_read(cxp: FacturaCourierCxp, nombre: str | None) -> FacturaCourierCxpRead:
+def _cxp_to_read(
+    cxp: FacturaCourierCxp, nombre: str | None, codigos: list[str] | None
+) -> FacturaCourierCxpRead:
     return FacturaCourierCxpRead(
         id=cxp.id,
         prefactura_id=cxp.prefactura_id,
         cod_mensajero=cxp.cod_mensajero,
+        codigos=codigos or [cxp.cod_mensajero],
         mensajero_nombre=nombre,
         numero_factura=cxp.numero_factura,
         fecha_emision=cxp.fecha_emision,
@@ -133,29 +169,31 @@ async def planillas_disponibles(
     cod_mensajero: str,
     desde: date,
     hasta: date,
+    unificar: bool = False,
     db: AsyncSession = Depends(get_db),
     _=_auth,
 ):
+    codigos = await _codigos_a_facturar(db, cod_mensajero, unificar)
     planillas_en_rango = (
-        await db.execute(text(_PLANILLAS_EN_RANGO_SQL), {"cod_mensajero": cod_mensajero, "desde": desde, "hasta": hasta})
+        await db.execute(text(_PLANILLAS_EN_RANGO_SQL), {"codigos": codigos, "desde": desde, "hasta": hasta})
     ).scalars().all()
     if not planillas_en_rango:
         return []
     rows = (
         await db.execute(
             text(_PLANILLAS_BASE_SQL),
-            {"cod_mensajero": cod_mensajero, "planillas": list(planillas_en_rango)},
+            {"codigos": codigos, "planillas": list(planillas_en_rango)},
         )
     ).mappings().all()
-    nombres = [r["planilla"] for r in rows]
+    nombres = list({r["planilla"] for r in rows})
     incluidas = await _planillas_ya_incluidas(db, nombres)
-    abiertas = await pendientes_guias.abiertas_por_planilla(await db.connection(), cod_mensajero, nombres)
+    abiertas = await pendientes_guias.abiertas_por_planilla(await db.connection(), codigos, nombres)
     return [
         PlanillaCalculada(
             **r,
             ya_incluida=r["planilla"] in incluidas,
             prefactura_id=incluidas.get(r["planilla"]),
-            pendientes=abiertas.get(r["planilla"], 0),
+            pendientes=abiertas.get((r["planilla"], r["cod_mensajero"]), 0),
         )
         for r in rows
     ]
@@ -179,21 +217,22 @@ async def crear_prefactura(
             detail=f"Las siguientes planillas ya están en otra prefactura: {', '.join(ya_incluidas)}",
         )
 
+    codigos = await _codigos_a_facturar(db, body.cod_mensajero, body.unificar)
     rows = (
         await db.execute(
             text(_PLANILLAS_BASE_SQL),
-            {"cod_mensajero": body.cod_mensajero, "planillas": body.planillas},
+            {"codigos": codigos, "planillas": body.planillas},
         )
     ).mappings().all()
     if not rows:
         raise HTTPException(status_code=400, detail="No se encontraron datos para las planillas seleccionadas")
 
     prefactura = PrefacturaCourier(
-        cod_mensajero=body.cod_mensajero,
+        cod_mensajero=min(r["cod_mensajero"] for r in rows),
         fecha_generacion=date.today(),
         periodo_desde=body.periodo_desde,
         periodo_hasta=body.periodo_hasta,
-        cantidad_planillas=len(rows),
+        cantidad_planillas=len({r["planilla"] for r in rows}),
         cantidad_local=sum(r["cantidad_local"] for r in rows),
         cantidad_nacional=sum(r["cantidad_nacional"] for r in rows),
         valor_local=sum(float(r["valor_local"]) for r in rows),
@@ -212,6 +251,7 @@ async def crear_prefactura(
             PrefacturaPlanilla(
                 prefactura_id=prefactura.id,
                 planilla=r["planilla"],
+                cod_mensajero=r["cod_mensajero"],
                 fecha_escaner=r["fecha_escaner"],
                 cantidad_local=r["cantidad_local"],
                 cantidad_nacional=r["cantidad_nacional"],
@@ -229,6 +269,14 @@ async def crear_prefactura(
     return _prefactura_to_read(prefactura, nombres.get(prefactura.cod_mensajero))
 
 
+def _contiene_codigo(cod_mensajero: str):
+    """La prefactura es de ese código o, si es unificada, lo incluye en alguna línea."""
+    return or_(
+        PrefacturaCourier.cod_mensajero == cod_mensajero,
+        PrefacturaCourier.planillas.any(PrefacturaPlanilla.cod_mensajero == cod_mensajero),
+    )
+
+
 @router.get("/prefacturas", response_model=list[PrefacturaCourierRead])
 async def listar_prefacturas(
     estado: str | None = None,
@@ -240,7 +288,7 @@ async def listar_prefacturas(
     if estado:
         q = q.where(PrefacturaCourier.estado == estado)
     if cod_mensajero:
-        q = q.where(PrefacturaCourier.cod_mensajero == cod_mensajero)
+        q = q.where(_contiene_codigo(cod_mensajero))
     rows = (await db.execute(q)).scalars().all()
     nombres = await _nombres_mensajeros(db, {r.cod_mensajero for r in rows})
     return [_prefactura_to_read(r, nombres.get(r.cod_mensajero)) for r in rows]
@@ -253,6 +301,75 @@ async def _get_prefactura_or_404(db: AsyncSession, prefactura_id: int) -> Prefac
     if pf is None:
         raise HTTPException(status_code=404, detail="Prefactura no encontrada")
     return pf
+
+
+@router.post("/prefacturas/unificar", response_model=PrefacturaCourierRead)
+async def unificar_prefacturas(
+    body: UnificarPrefacturasRequest,
+    db: AsyncSession = Depends(get_db),
+    _=_auth_admin,
+):
+    """Funde varios borradores del mismo courier en el de menor id y borra los demás."""
+    ids = sorted(set(body.ids))
+    if len(ids) < 2:
+        raise HTTPException(status_code=400, detail="Debe seleccionar al menos dos prefacturas")
+
+    pfs = (
+        await db.execute(
+            select(PrefacturaCourier)
+            .where(PrefacturaCourier.id.in_(ids))
+            .order_by(PrefacturaCourier.id)
+            .with_for_update()
+        )
+    ).scalars().all()
+    if len(pfs) != len(ids):
+        raise HTTPException(status_code=404, detail="Alguna de las prefacturas ya no existe")
+    if any(pf.estado != "borrador" for pf in pfs):
+        raise HTTPException(status_code=400, detail="Solo se pueden unificar prefacturas en borrador")
+
+    nombres = await _nombres_mensajeros(db, {pf.cod_mensajero for pf in pfs})
+    if len({nombres.get(pf.cod_mensajero, pf.cod_mensajero).strip().lower() for pf in pfs}) > 1:
+        raise HTTPException(status_code=400, detail="Las prefacturas deben ser del mismo courier")
+
+    codigo_de = {pf.id: pf.cod_mensajero for pf in pfs}
+    destino, sobrantes = pfs[0], [pf.id for pf in pfs[1:]]
+    # Los ajustes se conservan: el nuevo monto a pagar es la suma de los que había
+    if any(pf.valor_ajustado is not None for pf in pfs):
+        destino.valor_ajustado = sum(
+            pf.valor_ajustado if pf.valor_ajustado is not None else pf.valor_total for pf in pfs
+        )
+    destino.cod_mensajero = min(pf.cod_mensajero for pf in pfs)
+    destino.periodo_desde = min((pf.periodo_desde for pf in pfs if pf.periodo_desde), default=None)
+    destino.periodo_hasta = max((pf.periodo_hasta for pf in pfs if pf.periodo_hasta), default=None)
+    destino.notas = "\n".join(dict.fromkeys(pf.notas for pf in pfs if pf.notas)) or None
+    destino.notas_ajuste = "\n".join(dict.fromkeys(pf.notas_ajuste for pf in pfs if pf.notas_ajuste)) or None
+
+    # Las líneas sin código (anteriores a la migración 083) toman el de su prefactura antes de moverse
+    for pf in pfs:
+        await db.execute(
+            update(PrefacturaPlanilla)
+            .where(PrefacturaPlanilla.prefactura_id == pf.id, PrefacturaPlanilla.cod_mensajero.is_(None))
+            .values(cod_mensajero=codigo_de[pf.id])
+        )
+    await db.execute(
+        update(PrefacturaPlanilla)
+        .where(PrefacturaPlanilla.prefactura_id.in_(sobrantes))
+        .values(prefactura_id=destino.id)
+    )
+    await db.execute(delete(PrefacturaCourier).where(PrefacturaCourier.id.in_(sobrantes)))
+    await db.flush()
+    await db.refresh(destino)
+
+    lineas = destino.planillas
+    destino.cantidad_planillas = len({pl.planilla for pl in lineas})
+    destino.cantidad_local = sum(pl.cantidad_local for pl in lineas)
+    destino.cantidad_nacional = sum(pl.cantidad_nacional for pl in lineas)
+    destino.valor_local = sum(pl.valor_local for pl in lineas)
+    destino.valor_nacional = sum(pl.valor_nac for pl in lineas)
+    destino.valor_total = sum(pl.valor_total for pl in lineas)
+    await db.commit()
+    await db.refresh(destino)
+    return _prefactura_to_read(destino, nombres.get(destino.cod_mensajero))
 
 
 @router.post("/prefacturas/{prefactura_id}/aprobar", response_model=PrefacturaCourierRead)
@@ -330,7 +447,8 @@ async def registrar_factura(
     await db.commit()
     await db.refresh(cxp)
     nombres = await _nombres_mensajeros(db, {cxp.cod_mensajero})
-    return _cxp_to_read(cxp, nombres.get(cxp.cod_mensajero))
+    codigos = await _codigos_por_prefactura(db, {cxp.prefactura_id})
+    return _cxp_to_read(cxp, nombres.get(cxp.cod_mensajero), codigos.get(cxp.prefactura_id))
 
 
 # ── Cuentas por pagar ───────────────────────────────────────────────────────────
@@ -354,10 +472,13 @@ async def listar_cxp(
     if estado:
         q = q.where(FacturaCourierCxp.estado == estado)
     if cod_mensajero:
-        q = q.where(FacturaCourierCxp.cod_mensajero == cod_mensajero)
+        q = q.where(
+            FacturaCourierCxp.prefactura_id.in_(select(PrefacturaCourier.id).where(_contiene_codigo(cod_mensajero)))
+        )
     rows = (await db.execute(q)).scalars().all()
     nombres = await _nombres_mensajeros(db, {r.cod_mensajero for r in rows})
-    return [_cxp_to_read(r, nombres.get(r.cod_mensajero)) for r in rows]
+    codigos = await _codigos_por_prefactura(db, {r.prefactura_id for r in rows})
+    return [_cxp_to_read(r, nombres.get(r.cod_mensajero), codigos.get(r.prefactura_id)) for r in rows]
 
 
 async def _get_cxp_or_404(db: AsyncSession, cxp_id: int) -> FacturaCourierCxp:
@@ -386,7 +507,8 @@ async def pagar_cxp(
     await db.commit()
     await db.refresh(cxp)
     nombres = await _nombres_mensajeros(db, {cxp.cod_mensajero})
-    return _cxp_to_read(cxp, nombres.get(cxp.cod_mensajero))
+    codigos = await _codigos_por_prefactura(db, {cxp.prefactura_id})
+    return _cxp_to_read(cxp, nombres.get(cxp.cod_mensajero), codigos.get(cxp.prefactura_id))
 
 
 @router.put("/cxp/{cxp_id}", response_model=FacturaCourierCxpRead)
@@ -402,4 +524,5 @@ async def editar_cxp(
     await db.commit()
     await db.refresh(cxp)
     nombres = await _nombres_mensajeros(db, {cxp.cod_mensajero})
-    return _cxp_to_read(cxp, nombres.get(cxp.cod_mensajero))
+    codigos = await _codigos_por_prefactura(db, {cxp.prefactura_id})
+    return _cxp_to_read(cxp, nombres.get(cxp.cod_mensajero), codigos.get(cxp.prefactura_id))

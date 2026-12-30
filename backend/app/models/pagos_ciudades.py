@@ -42,6 +42,8 @@ class PrefacturaPlanilla(Base):
         ForeignKey("prefacturas_courier.id", ondelete="CASCADE"), nullable=False
     )
     planilla: Mapped[str] = mapped_column(String(50), nullable=False)
+    # Sucursal de la línea; NULL solo si la insertó una versión anterior a la migración 083
+    cod_mensajero: Mapped[str | None] = mapped_column(String(4))
     fecha_escaner: Mapped[date | None] = mapped_column()
     cantidad_local: Mapped[int] = mapped_column(default=0)
     cantidad_nacional: Mapped[int] = mapped_column(default=0)
