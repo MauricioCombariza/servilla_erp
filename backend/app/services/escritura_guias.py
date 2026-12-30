@@ -65,9 +65,11 @@ async def _grupo(c: Conexion) -> int:
 
 async def cambiar(c: Conexion, seriales: Sequence[str], valores: Mapping[str, str | date | None], *, tipo: str,
                   espera: Mapping[str, Collection[str]], usuario_id: int | None, planilla: str | None = None,
-                  lote: str | None = None, imagenes: Mapping[str, str] | None = None) -> Resultado:
+                  lote: str | None = None, imagenes: Mapping[str, str] | None = None,
+                  grupo: int | None = None) -> Resultado:
     """Pone `valores` en las guías que estén en `espera` (campo → valores permitidos, sin espacios; '' = vacío).
-    `imagenes` (serial → imagen) es lo único que cambia de una guía a otra."""
+    `imagenes` (serial → imagen) es lo único que cambia de una guía a otra. `grupo`: se suma a uno ya empezado,
+    para que se deshagan juntos."""
     if not valores or not (valores.keys() | espera.keys()) <= CAMPOS.keys():
         raise ValueError(f"campos no válidos: {sorted((valores.keys() | espera.keys()) - CAMPOS.keys())}")
     permitidos, seriales = origenes(), _unicos(seriales)
@@ -76,7 +78,7 @@ async def cambiar(c: Conexion, seriales: Sequence[str], valores: Mapping[str, st
     if imagenes is not None:
         imagen = ", imagen = coalesce(nullif(i.imagen, ''), g.imagen)"
         une = "LEFT JOIN unnest(CAST(:i_s AS text[]), CAST(:i_i AS text[])) AS i(serial, imagen) ON i.serial = a.serial"
-    grupo = await _grupo(c)
+    grupo = grupo or await _grupo(c)
     # La condición se vuelve a mirar al obtener el bloqueo: si otra persona la movió mientras tanto, no entra.
     # ORDER BY: dos planillas a la vez bloquean en el mismo orden y no se traban entre sí.
     condicion = "".join(f" AND btrim(coalesce(g.{x}::text, '')) = ANY(CAST(:e_{x} AS text[]))" for x in espera)

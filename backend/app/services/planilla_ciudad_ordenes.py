@@ -5,6 +5,7 @@ la ciudad de las guías que se le mandaron. No hay que mantener una tabla.
 - Cada ciudad es del courier que más guías recibió. Si la ciudad no se ha mandado antes, la del departamento.
 - La FIS es un sector de una orden y se planilla completa: solo sale marcada si todas sus guías son del courier.
   Si va mezclada, sale sin marcar y con el aviso, para que decida una persona.
+- Con `directa`, los sectores salen de las guías y no de las fichas: las órdenes del ERP no tienen FIS.
 
 Solo lee ciudad y departamento: no descifra nada.
 """
@@ -18,6 +19,7 @@ from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.services import cajonera, escritura_guias
 from app.services.ingreso_reglas import clave_municipio, normalizar, sector_por_departamento
 from app.services.planilla_ciudad_crear import _TOMADAS, Fis
 from app.services.planilla_ciudades import _codigo
@@ -83,7 +85,12 @@ _HISTORIA = text("""
     WITH p AS (
         SELECT DISTINCT upper(btrim(planilla)) AS planilla, btrim(cod_men) AS cod_men FROM legacy.planilla
          WHERE NOT _borrado AND left(btrim(planilla), 2) BETWEEN '33' AND '39' AND btrim(cod_men) <> ''
-           AND f_lleva >= :desde AND f_lleva < :hasta)
+           AND f_lleva >= :desde AND f_lleva < :hasta
+        UNION
+        SELECT planilla, cod_men FROM operacion.ciudad_envios
+         WHERE directo AND anulado_en IS NULL
+           AND (creado_en AT TIME ZONE 'America/Bogota')::date >= :desde
+           AND (creado_en AT TIME ZONE 'America/Bogota')::date < :hasta)
     SELECT p.cod_men, g.dpto1, g.ciudad1, count(*) AS n
       FROM p JOIN operacion.guias g ON upper(trim(g.planilla)) = p.planilla
      GROUP BY 1, 2, 3
@@ -91,11 +98,12 @@ _HISTORIA = text("""
 
 # Misma expresión del índice ix_guias_orden_num (073)
 _PENDIENTES = text("""
-    SELECT btrim(orden) AS orden, btrim(cod_sec) AS cod_sec, btrim(coalesce(dpto1, '')) AS dpto,
+    SELECT btrim(orden) AS orden, btrim(coalesce(cod_sec, '')) AS cod_sec, btrim(coalesce(dpto1, '')) AS dpto,
            btrim(coalesce(ciudad1, '')) AS ciudad, count(*) AS n
       FROM operacion.guias
      WHERE (substring(btrim(orden) from '^-?[0-9]+')::bigint) = ANY(CAST(:o AS bigint[]))
-       AND btrim(retorno) = 'i'
+       AND btrim(retorno) = ANY(CAST(:r AS text[])) AND origen = ANY(CAST(:orig AS text[]))
+       AND (NOT :directa OR btrim(coalesce(ret_esc, '')) = 'i')
      GROUP BY 1, 2, 3, 4
 """)
 
@@ -105,6 +113,11 @@ _FICHAS = text("""
       FROM legacy.cajon
      WHERE NOT _borrado AND btrim(retorno) = 'i' AND btrim(serial) <> '' AND btrim(orden) = ANY(:o)
      ORDER BY _recno DESC
+""")
+
+_ENTIDADES = text("""
+    SELECT btrim(orden) AS orden, max(btrim(coalesce(no_entidad, ''))) AS entidad FROM operacion.guias
+     WHERE (substring(btrim(orden) from '^-?[0-9]+')::bigint) = ANY(CAST(:o AS bigint[])) GROUP BY 1
 """)
 
 _NOMBRES = text("SELECT codigo, nombre_completo FROM personal WHERE codigo = ANY(:c)")
@@ -139,18 +152,26 @@ def clasificar(d: Destinos, cod_men: str, guias: list[tuple[str, str, int]]) -> 
     return alguna, todas, otros.most_common(1)[0][0] if otros else None
 
 
-async def por_orden(conn: AsyncConnection, cod_men: str, ordenes: list[str]) -> PorOrden:
+async def por_orden(conn: AsyncConnection, cod_men: str, ordenes: list[str], directa: bool = False) -> PorOrden:
     ordenes = list(dict.fromkeys(ordenes))
     d = await destinos(conn)
     guias: dict[tuple[str, str], list[tuple[str, str, int]]] = defaultdict(list)
-    for f in await conn.execute(_PENDIENTES, {"o": [int(o) for o in ordenes]}):
+    for f in await conn.execute(_PENDIENTES, {
+            "o": [int(o) for o in ordenes], "directa": directa, "r": ["i", "j"] if directa else ["i"],
+            "orig": escritura_guias.origenes() if directa else ["sco"]}):
         guias[f.orden, f.cod_sec].append((f.dpto, f.ciudad, f.n))
     # Una ficha reimpresa queda dos veces: sirve cualquiera, porque el SCO toma todo el sector de la orden
     fichas: dict[tuple[str, str], list] = defaultdict(list)
-    for f in await conn.execute(_FICHAS, {"o": ordenes}):
-        fichas[f.orden, f.cod_sec].append(f)
-    tomadas = {f.fis for f in await conn.execute(
-        _TOMADAS, {"f": [x.fis for fs in fichas.values() for x in fs]})}
+    tomadas: set[str] = set()
+    entidades: dict[str, str] = {}
+    if directa:
+        entidades = {f.orden: f.entidad for f in await conn.execute(_ENTIDADES, {"o": [int(o) for o in ordenes]})}
+        revisar = await cajonera.por_revisar(conn)
+    else:
+        for f in await conn.execute(_FICHAS, {"o": ordenes}):
+            fichas[f.orden, f.cod_sec].append(f)
+        tomadas = {f.fis for f in await conn.execute(
+            _TOMADAS, {"f": [x.fis for fs in fichas.values() for x in fs]})}
 
     salida, otros, en_envio, sin_ficha, con_algo = [], defaultdict(lambda: [0, 0]), 0, 0, set()
     for (orden, sector), gs in guias.items():
@@ -158,21 +179,22 @@ async def por_orden(conn: AsyncConnection, cod_men: str, ordenes: list[str]) -> 
         alguna, todas, otro = clasificar(d, cod_men, gs)
         ficha = fichas.get((orden, sector))
         if not alguna:
-            if ficha:
+            if ficha or directa:
                 otros[otro][0] += 1
                 otros[otro][1] += sobres
             continue
         con_algo.add(orden)
-        if not ficha:
+        if not ficha and not directa:
             sin_ficha += sobres
-        elif any(x.fis in tomadas for x in ficha):
+        elif any(x.fis in tomadas for x in ficha or ()):
             en_envio += 1
         else:
             ciudades = Counter()
             for _, c, n in gs:
                 ciudades[c or "(sin ciudad)"] += n
             salida.append((otro, FisOrden(
-                fis=ficha[0].fis, cod_sec=sector, orden=orden, entidad=ficha[0].entidad, sobres=sobres,
+                fis=ficha[0].fis if ficha else "", cod_sec=sector, orden=orden,
+                entidad=ficha[0].entidad if ficha else entidades.get(orden, ""), sobres=sobres,
                 departamento=Counter(x[0] for x in gs).most_common(1)[0][0],
                 ciudades=[f"{c} ({n})" for c, n in ciudades.most_common()], marcada=todas)))
 
@@ -182,6 +204,10 @@ async def por_orden(conn: AsyncConnection, cod_men: str, ordenes: list[str]) -> 
         if not f.marcada:
             f.aviso = (f"Trae ciudades que suele llevar {nombres.get(otro, otro)}" if otro
                        else "Trae ciudades a las que no se ha mandado antes")
+        if directa and (f.orden in revisar or f.cod_sec.startswith("*DEV_")):
+            f.marcada = False
+            f.aviso = ("La orden tiene devoluciones por revisar: no se puede planillar" if f.orden in revisar
+                       else "Son devoluciones: no se mandan")
     return PorOrden(
         fis=sorted((f for _, f in salida), key=lambda f: (f.orden, f.departamento, f.cod_sec)),
         otros=[OtroCourier(cod_men=c, courier=nombres.get(c), fis=n, sobres=s)

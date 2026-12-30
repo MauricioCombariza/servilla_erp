@@ -247,6 +247,8 @@ export interface EnvioCiudad {
   sobres: number;
   creado_en: string;
   estado: EnvioLleva["estado"];
+  /** La escribió el ERP, sin pasar por el SCO. */
+  directo: boolean;
   planilla: string | null;
   sobres_fis: number | null;
   sobres_aj: number | null;
@@ -262,6 +264,24 @@ export interface CrearPlanillaCiudad {
   fis: string[];
 }
 
+/** Guía suelta que se agrega a una planilla de ciudades directa. */
+export interface AjusteCiudad {
+  serial: string;
+  orden: string;
+  cod_sec: string;
+  entidad: string;
+  ciudad: string;
+  aviso: string | null;
+}
+
+export interface CrearPlanillaCiudadDirecta {
+  cod_men: string;
+  transporta: string;
+  num_guia: string;
+  sectores: { orden: string; cod_sec: string }[];
+  ajustes: string[];
+}
+
 export interface ResultadoEnvioCiudades {
   correos: number;
   enviadas: string[];
@@ -274,13 +294,19 @@ export const gestionesApi = {
   coberturaCourier: (cod_men: string) =>
     api.get<{ departamento: string; ciudades: string[] }[]>(`/gestiones/planillas/ciudades/cobertura/${encodeURIComponent(cod_men)}`),
 
-  fisPorOrden: (cod_men: string, ordenes: string[]) =>
-    api.post<FisPorOrden>("/gestiones/planillas/ciudades/por-orden", { cod_men, ordenes }),
+  fisPorOrden: (cod_men: string, ordenes: string[], directa: boolean) =>
+    api.post<FisPorOrden>("/gestiones/planillas/ciudades/por-orden", { cod_men, ordenes, directa }),
+
+  sectorCiudad: (codigo: string) => api.get<FisCiudad>(`/gestiones/planillas/ciudades/sector/${encodeURIComponent(codigo)}`),
+
+  ajusteCiudad: (codigo: string) => api.get<AjusteCiudad>(`/gestiones/planillas/ciudades/ajuste/${encodeURIComponent(codigo)}`),
+
+  crearCiudadDirecta: (body: CrearPlanillaCiudadDirecta) => api.post<EnvioCiudad>("/gestiones/planillas/ciudades/directas", body),
 
   loteAjuste: (lote: string, cod_men: string) =>
     api.get<LoteAjuste>(`/gestiones/planillas/ciudades/lote-ajuste/${encodeURIComponent(lote)}`, { params: { cod_men } }),
 
-  enviosCiudad: () => api.get<{ encendido: boolean; envios: EnvioCiudad[] }>("/gestiones/planillas/ciudades/envios"),
+  enviosCiudad: () => api.get<{ encendido: boolean; directa: "no" | "piloto" | "si"; envios: EnvioCiudad[] }>("/gestiones/planillas/ciudades/envios"),
 
   crearEnvioCiudad: (body: CrearPlanillaCiudad) => api.post<EnvioCiudad>("/gestiones/planillas/ciudades/envios", body),
 

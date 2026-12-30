@@ -21,7 +21,7 @@ from app.services.ingreso_ordenes import ahora
 
 DIAS = 60  # la lista sin buscar una orden: el SCO tiene cientos de miles de guías viejas que se quedaron en 'i'
 MAX_GRUPOS = 1000
-_N_ORDEN = "(substring(btrim(g.orden) from '^-?[0-9]+')::bigint)"  # la expresión de su índice
+N_ORDEN = "(substring(btrim(g.orden) from '^-?[0-9]+')::bigint)"  # la expresión de su índice
 
 
 class NoSePuede(ValueError):
@@ -63,9 +63,14 @@ _POR_REVISAR = text("""
      WHERE o.directa AND o.anulado_en IS NULL AND i.propuesta IS NOT NULL AND i.devolver IS NULL""")
 
 
+async def por_revisar(c: AsyncConnection) -> set[str]:
+    """Las órdenes con devoluciones por decidir: no se mueven hasta que alguien las revise."""
+    return set(await c.scalars(_POR_REVISAR))
+
+
 async def pendientes(c: AsyncConnection, orden: int | None = None) -> list[GrupoPendiente]:
     """Los grupos con guías por pasar: de una orden, o de las que se emitieron en los últimos DIAS días."""
-    filtro = f"{_N_ORDEN} = :n" if orden else "g.f_emi > current_date - CAST(:n AS integer)"
+    filtro = f"{N_ORDEN} = :n" if orden else "g.f_emi > current_date - CAST(:n AS integer)"
     filas = await c.execute(text(f"""
         SELECT btrim(g.orden) AS orden, btrim(coalesce(g.cod_sec, '')) AS cod_sec,
                max(btrim(coalesce(g.no_entidad, ''))) AS entidad,
@@ -76,7 +81,7 @@ async def pendientes(c: AsyncConnection, orden: int | None = None) -> list[Grupo
          GROUP BY 1, 2 HAVING count(*) FILTER (WHERE btrim(g.retorno) = 'i') > 0
          ORDER BY 1 DESC, 2 LIMIT :lim
     """), {"n": orden or DIAS, "o": escritura_guias.origenes(), "lim": MAX_GRUPOS})
-    revisar = set(await c.scalars(_POR_REVISAR))
+    revisar = await por_revisar(c)
     return [GrupoPendiente(**f._mapping, por_revisar=f.orden in revisar) for f in filas]
 
 
@@ -117,13 +122,13 @@ async def pasar(c: AsyncConnection, grupos: Sequence[Grupo], *, usuario_id: int 
     pedidos = list(dict.fromkeys((g.orden.strip(), g.cod_sec.strip()) for g in grupos))
     if not pedidos or not all(o.isdigit() for o, _ in pedidos):
         raise NoSePuede("Falta la orden")
-    if malas := sorted({o for o, _ in pedidos} & set(await c.scalars(_POR_REVISAR))):
+    if malas := sorted({o for o, _ in pedidos} & await por_revisar(c)):
         raise NoSePuede(f"A la orden {', '.join(malas)} le faltan devoluciones por revisar en Ingreso de Órdenes")
     filas = (await c.execute(text(f"""
         SELECT g.serial, btrim(coalesce(g.no_entidad, '')) AS entidad, btrim(g.retorno) AS retorno
           FROM operacion.guias g
           JOIN unnest(CAST(:n AS bigint[]), CAST(:s AS text[])) AS p(n, sec)
-            ON {_N_ORDEN} = p.n AND btrim(coalesce(g.cod_sec, '')) = p.sec
+            ON {N_ORDEN} = p.n AND btrim(coalesce(g.cod_sec, '')) = p.sec
          WHERE g.origen = ANY(CAST(:o AS text[]))
     """), {"n": [int(o) for o, _ in pedidos], "s": [s for _, s in pedidos], "o": origenes})).all()
     seriales = [f.serial for f in filas if f.retorno == "i"]
