@@ -293,7 +293,7 @@ def fetch_planillas_incluidas(cur, cod):
         FROM prefactura_planillas pp
         JOIN prefacturas_courier pf ON pf.id = pp.prefactura_id
         LEFT JOIN facturas_courier_cxp cxp ON cxp.prefactura_id = pf.id
-        WHERE pf.cod_mensajero = %s
+        WHERE COALESCE(pp.cod_mensajero, pf.cod_mensajero) = %s
         ORDER BY pp.fecha_escaner
         """,
         (cod,),
