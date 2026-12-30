@@ -484,6 +484,15 @@ _SQL_GUIAS_DIRECTA = text(f"""
 """)
 
 
+async def validar_operador(conn: AsyncConnection, cod_men: str) -> str:
+    """El código como se guarda en la guía. Lanza NoSePuede si no está en personal ni en el SCO."""
+    cod = (cod_men or "").strip().upper()
+    cod = cod.zfill(ANCHO_COD_MEN) if cod.isdigit() else cod
+    if not await _operador(conn, cod):
+        raise NoSePuede(f"El operador {cod} no existe")
+    return cod
+
+
 async def _operador(conn: AsyncConnection, cod: str) -> bool:
     if (await conn.execute(_SQL_OPERADOR, {"c": cod})).first():
         return True
@@ -498,10 +507,7 @@ async def crear_directa(
 ) -> tuple[EnvioLleva, list[str]]:
     """La planilla-lleva escrita por el ERP, como plan_erp.prg: 'j' → 'l', motivo 75, con el número de su propia
     serie. Devuelve también los seriales, para gestion_guias."""
-    cod = (cod_men or "").strip().upper()
-    cod = cod.zfill(ANCHO_COD_MEN) if cod.isdigit() else cod
-    if not await _operador(conn, cod):
-        raise NoSePuede(f"El operador {cod} no existe")
+    cod = await validar_operador(conn, cod_men)
     sectores = separar_sectores(sectores)
     vp = await vista_previa(conn, cod, sectores, ordenes, directa=True)
     quitados = sorted({(q or "").strip() for q in (quitar or []) if (q or "").strip()})
