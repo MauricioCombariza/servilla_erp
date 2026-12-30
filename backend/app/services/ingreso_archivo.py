@@ -54,6 +54,23 @@ def _linea(**valores: str) -> str:
     return "".join(_campo(n, valores.get(n, ""), a) for n, a in COLUMNAS)
 
 
+def valores_guia(orden: Orden, g: Guia) -> dict[str, str]:
+    """Los campos de la guía como los recibe ord_erp.prg, sin recortar ni pasar a ASCII. También los usa el
+    ingreso directo (ingreso_directo.py)."""
+    d = g.datos
+    return {
+        "nombre": d["nombre"], "direccion": d["direccion"], "barrio": d.get("barrio", ""), "ciudad": d["ciudad"],
+        "dpto": d["departamento"], "tipdoc": d.get("tipo_documento", "")[:2],
+        "ident": d.get("documento") or d.get("referencia", ""), "tel1": d.get("telefono", ""),
+        "tel2": d.get("celular", ""), "oficina": d.get("orden_cliente") or d.get("consecutivo", ""),
+        "cod_sec": g.cod_sec, "peso": str(g.peso), "valor": f"{float(g.valor):.2f}",
+        # Solo Leonisa la lleva (zona y campaña, igual al comentario)
+        "empresa": orden.comentario if orden.entidad.upper().startswith("LEONISA") else "",
+        "consecut": d.get("consecutivo", ""), "courrier": g.courrier,
+        # Banco: dirdes1 va abreviada y dir_ori / dir_bcs como llegó. Los demás ya la traen abreviada
+        "dir_cor": abreviar(d["direccion"], 65) if orden.destino == "bcs" else ""}
+
+
 def armar(orden: Orden, guias: Sequence[Guia]) -> bytes:
     if not guias or any(g.errores for g in guias):
         raise ValueError("hay guías con errores o no hay guías")
@@ -66,17 +83,5 @@ def armar(orden: Orden, guias: Sequence[Guia]) -> bytes:
     lineas = [_linea(tip="C", secuencia=str(len(guias)), serial=str(orden.numero),
                      nombre=nombre, direccion=direccion)]
     for n, g in enumerate(guias, start=1):
-        d = g.datos
-        lineas.append(_linea(
-            tip="G", secuencia=str(n), serial=g.serial or "", nombre=d["nombre"],
-            direccion=d["direccion"], barrio=d.get("barrio", ""), ciudad=d["ciudad"],
-            dpto=d["departamento"], tipdoc=d.get("tipo_documento", "")[:2],
-            ident=d.get("documento") or d.get("referencia", ""), tel1=d.get("telefono", ""),
-            tel2=d.get("celular", ""), oficina=d.get("orden_cliente") or d.get("consecutivo", ""),
-            cod_sec=g.cod_sec, peso=str(g.peso), valor=f"{float(g.valor):.2f}",
-            # Solo Leonisa la lleva (zona y campaña, igual al comentario)
-            empresa=orden.comentario if orden.entidad.upper().startswith("LEONISA") else "",
-            consecut=d.get("consecutivo", ""), courrier=g.courrier,
-            # Banco: dirdes1 va abreviada y dir_ori / dir_bcs como llegó. Los demás ya la traen abreviada
-            dir_cor=abreviar(d["direccion"], 65) if orden.destino == "bcs" else ""))
+        lineas.append(_linea(tip="G", secuencia=str(n), serial=g.serial or "", **valores_guia(orden, g)))
     return ("\r\n".join(lineas) + "\r\n").encode("ascii")

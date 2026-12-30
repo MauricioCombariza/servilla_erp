@@ -55,6 +55,7 @@ class Opciones(BaseModel):
     layouts: list[LayoutCliente]
     sectores: list[str]
     aplicador_activo: bool
+    directa: Literal["no", "piloto", "si"]  # ESCRITURA_DIRECTA
 
 
 class FilaEntrada(BaseModel):
@@ -97,6 +98,7 @@ class CrearEntrada(RevisarEntrada):
     ordenar_por: Literal["archivo", "sector"]  # sin valor por defecto: cambia en cada orden
     archivo_nombre: _texto(200) | None = None  # type: ignore[valid-type]
     archivo_sha256: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
+    directa: bool = False  # piloto: la orden vive solo en el ERP
 
 
 class GuiaRevisada(BaseModel):
@@ -131,7 +133,8 @@ class OrdenImprimir(BaseModel):
     sin_arrastre: int  # todavía sin la dirección y el sector corregidos
     formatos: list[Literal["prueba", "chica"]]
     ordenar_por: Literal["archivo", "sector"]
-    pendiente: str | None  # por sector: no se imprime hasta que el sector sea el definitivo
+    pendiente: str | None  # qué falta para imprimir: el sector definitivo o las devoluciones por revisar
+    por_revisar: int
     partes: int  # una orden grande sale en varios archivos
 
 
@@ -155,3 +158,21 @@ class Ingreso(BaseModel):
     arrastre: Literal["en_cola", "en_sco", "hecho", "error"] | None
     arrastre_mensaje: str | None
     puede_arrastre: bool
+    directa: bool
+    propuestas: int  # devoluciones que sugirió la historia
+    por_revisar: int  # las que falta decidir: la orden no se imprime
+
+
+class Devolucion(BaseModel):
+    secuencia: int
+    serial: str
+    ciudad: str
+    sector: str  # el que conserva si se envía
+    propuesta: str  # *DEV_n
+    devolver: bool | None  # None: por revisar
+    historia: str  # est_his de las dos guías anteriores
+
+
+class DecidirEntrada(BaseModel):
+    secuencias: list[int] = Field(min_length=1, max_length=MAX_FILAS)
+    devolver: bool

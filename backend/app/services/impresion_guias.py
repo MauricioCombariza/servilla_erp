@@ -5,7 +5,8 @@ Reemplaza grupos.prg + pila_pro.prg + prueba_2020 / guia_chica_2023 del SCO y su
 guia_chica16.LBX, en pulgadas sobre hoja carta.
 
 Lee legacy.guiaNNNN, la copia del SCO: secuencia, dpto2, dirdes2 y otros campos que se imprimen no están en
-operacion.guias. Trae datos personales: quien llama registra la consulta en audit.accesos (S4).
+operacion.guias. Las órdenes ingresadas directo en el ERP se arman con operacion.guias e ingreso_guias.
+Trae datos personales: quien llama registra la consulta en audit.accesos (S4).
 
 Se imprime después de `arrastre`, que corrige dirección y sector. Si la orden se pidió por sector, aquí se
 ordena y se numera con el sector definitivo: la secuencia del SCO es de antes de arrastre.
@@ -28,6 +29,7 @@ from reportlab.pdfgen.canvas import Canvas
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.services import cifrado_s6
 from app.services.ingreso_preparar import OrdenGuias, clave_sector
 
 Formato = Literal["prueba", "chica"]
@@ -57,7 +59,9 @@ class Impresion:
     postales: dict[tuple[str, str], str] = field(default_factory=dict, repr=False)
     aliadas: int = 0  # guías que no se imprimen: van por PRINDEL o LECTA
     ordenar_por: OrdenGuias = "archivo"
-    pendiente: str | None = None  # por qué el orden por sector todavía no es el definitivo
+    pendiente: str | None = None  # por qué todavía no se puede imprimir
+    por_revisar: int = 0  # devoluciones sin decidir de una orden directa
+    directa: bool = False  # ingresada en el ERP: el arrastre se calculó al crearla
 
     @property
     def formatos(self) -> list[Formato]:
@@ -67,6 +71,8 @@ class Impresion:
     @property
     def sin_arrastre(self) -> int:
         """Las que arrastre.prg todavía tomaría: sin números en dir_num, sin E50 y que no sean *DEV."""
+        if self.directa:
+            return 0
         return sum(not re.search(r"\d", t(g, "dir_num")) and "E50" not in t(g, "est_his")
                    and not t(g, "cod_sec").startswith("*") for g in self.guias)
 
@@ -121,17 +127,55 @@ async def _pedido(c: AsyncConnection, orden: int, tablas: Sequence[str]) -> tupl
     return "sector", None
 
 
-async def leer(c: AsyncConnection, orden: int) -> Impresion | None:
-    """None si la orden no ha llegado del SCO. to_jsonb: las tablas del legado no tienen todas los mismos campos."""
-    tablas = [x for x in await c.scalars(text("""
-        SELECT DISTINCT tabla_legacy FROM operacion.guias
-         WHERE (substring(btrim(orden) from '^-?[0-9]+')::bigint) = :n"""), {"n": orden}) if _TABLA.match(x)]
-    if not tablas:
+@dataclass(frozen=True)
+class _Directa:
+    periodo: str
+    encabezado: dict[str, Any]
+    guias: list[dict[str, Any]] = field(repr=False)
+    por_revisar: int
+
+
+async def _directa(c: AsyncConnection, orden: int) -> _Directa | None:
+    """La orden que se ingresó sin pasar por el SCO, con los mismos nombres de campo de guiaNNNN y ordenes."""
+    o = (await c.execute(text("""
+        SELECT id, historico, destino, servicio, nro_guia, llego_en, f_radica, f_vence, configuracion
+          FROM operacion.ingreso_ordenes WHERE orden = :n AND directa AND anulado_en IS NULL
+    """), {"n": orden})).first()
+    if o is None:
         return None
-    guias: list[dict[str, Any]] = []
+    llaves = cifrado_s6.cargar()
+    filas = (await c.execute(text(f"""
+        SELECT g.secuencia::text AS secuencia, g.serial, g.orden, g.no_entidad, g.entidad, g.empresa, g.oficina,
+               g.comentario, g.barrd1, g.ciudad1, g.dpto1, g.cod_sec, g.ruta, g.est_his, g.dir_num, g.valor,
+               g.datos_cliente->>'courrier' AS courrier, i.mot_esp, i.barrd2,
+               {', '.join(f'pgp_sym_decrypt(g.{x}_c, :llave) AS {x}' for x in cifrado_s6.CIFRADAS)},
+               pgp_sym_decrypt(i.dirdes2_c, :llave) AS dirdes2, pgp_sym_decrypt(i.celular_c, :llave) AS teled2,
+               i.propuesta IS NOT NULL AND i.devolver IS NULL AS por_revisar
+          FROM operacion.ingreso_guias i JOIN operacion.guias g ON g.serial = i.serial
+         WHERE i.ingreso_id = :i ORDER BY i.secuencia
+    """), {"i": o.id, "llave": llaves.cifrado})).mappings().all()
+    # Banco: la etiqueta no lleva número de guía del cliente. Los demás, el de la orden si no trae otro
+    comun = {"n_servicio": o.servicio.upper(), "nro_guia": "" if o.destino == "bcs" else str(o.nro_guia or orden)}
+    encabezado = {**(o.configuracion or {}), "f_llego": o.llego_en.date().isoformat(), "h_llego": f"{o.llego_en:%H:%M}",
+                  "f_radica": o.f_radica.isoformat(), "f_ven": o.f_vence.isoformat()}
+    return _Directa(o.historico, encabezado, [{**dict(f), **comun} for f in filas], sum(f["por_revisar"] for f in filas))
+
+
+async def leer(c: AsyncConnection, orden: int) -> Impresion | None:
+    """None si la orden no existe o no ha llegado del SCO. to_jsonb: las tablas del legado no tienen todas los
+    mismos campos."""
+    directa = await _directa(c, orden)
+    tablas = [] if directa else [x for x in await c.scalars(text("""
+        SELECT DISTINCT tabla_legacy FROM operacion.guias
+         WHERE tabla_legacy IS NOT NULL AND (substring(btrim(orden) from '^-?[0-9]+')::bigint) = :n"""), {"n": orden}) if _TABLA.match(x)]
+    if not tablas and not directa:
+        return None
+    guias: list[dict[str, Any]] = directa.guias if directa else []
     for tabla in sorted(tablas):  # el nombre ya pasó por _TABLA
         guias += await c.scalars(text(f"""
-            SELECT to_jsonb(l) FROM operacion.guias g JOIN legacy.{tabla} l ON l._recno = g.recno_legacy
+            SELECT to_jsonb(l) || CASE WHEN g.origen = 'erp'
+                       THEN jsonb_build_object('cod_sec', g.cod_sec, 'ruta', g.ruta) ELSE '{{}}'::jsonb END
+              FROM operacion.guias g JOIN legacy.{tabla} l ON l._recno = g.recno_legacy
              WHERE (substring(btrim(g.orden) from '^-?[0-9]+')::bigint) = :n AND g.tabla_legacy = :t
                AND NOT l._borrado"""), {"n": orden, "t": tabla})
     if not guias:
@@ -145,7 +189,9 @@ async def leer(c: AsyncConnection, orden: int) -> Impresion | None:
     ordenar_por, pendiente = await _pedido(c, orden, tablas)
     if ordenar_por == "sector":
         guias = numerar_por_sector(guias)
-    encabezado = await c.scalar(text("""SELECT to_jsonb(o) FROM legacy.ordenes o
+    if directa and directa.por_revisar:
+        pendiente = f"Faltan {directa.por_revisar} devoluciones por revisar en esta orden"
+    encabezado = directa.encabezado if directa else await c.scalar(text("""SELECT to_jsonb(o) FROM legacy.ordenes o
         WHERE nro_orden = :n AND NOT _borrado ORDER BY _recno LIMIT 1"""), {"n": orden}) or {}
     entidad = t(guias[0], "no_entidad")
     empresa = await c.scalar(text("""SELECT to_jsonb(e) FROM legacy.empresas e
@@ -155,8 +201,9 @@ async def leer(c: AsyncConnection, orden: int) -> Impresion | None:
     sectores = {t(s, "cod_sec"): s for s in await c.scalars(text("""
         SELECT DISTINCT ON (btrim(cod_sec)) to_jsonb(s) FROM legacy.sec_uni s
          WHERE NOT _borrado AND btrim(cod_sec) <> '' ORDER BY btrim(cod_sec), _recno"""))}
-    return Impresion(orden, min(tablas)[4:], guias, encabezado, empresa, sectores, await _postales(c),
-                     total - len(guias), ordenar_por, pendiente)
+    return Impresion(orden, directa.periodo if directa else min(tablas)[4:], guias, encabezado, empresa, sectores, await _postales(c),
+                     total - len(guias), ordenar_por, pendiente, directa.por_revisar if directa else 0,
+                     directa is not None)
 
 
 async def _postales(c: AsyncConnection) -> dict[tuple[str, str], str]:

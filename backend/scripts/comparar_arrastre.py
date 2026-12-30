@@ -81,17 +81,10 @@ def _v(f: dict[str, Any], campo: str) -> str:
 def _antes(f: dict[str, Any], sector: str, destino: str, reglas: arrastre.Reglas) -> arrastre.Guia:
     """La guía como la dejó ord_erp.prg, antes del arrastre."""
     aliada = destino == "bcs" and _v(f, "courrier") in ALIADAS
-    g = arrastre.Guia(
+    return arrastre.recien_ingresada(arrastre.Guia(
         secuencia=_v(f, "secuencia"), no_entidad=_v(f, "no_entidad"), identdes=_v(f, "identdes"),
         nombred=_v(f, "nombred"), dirdes1=_v(f, "dirdes1"), dir_ori=_v(f, "dir_ori"), ciudad1=_v(f, "ciudad1"),
-        cod_sec=sector, retorno="p" if aliada else "i", ret_esc="p" if aliada else "i")
-    if reglas.rutas is not None:
-        g.ruta = arrastre.ruta_de(reglas.rutas, g.ciudad1, g.cod_sec, g.dirdes1)
-    if any(len(d) > 8 and d.upper() in g.dirdes1.upper() for d, _ in reglas.especiales):
-        g.mot_esp = "SP"
-        if destino == "bcs":
-            g.cod_sec, g.entidad = "_VIP", "*VIP"
-    return g
+        cod_sec=sector, retorno="p" if aliada else "i", ret_esc="p" if aliada else "i"), destino, reglas)
 
 
 async def comparar(c: AsyncConnection | AsyncSession, orden: int) -> Comparacion:

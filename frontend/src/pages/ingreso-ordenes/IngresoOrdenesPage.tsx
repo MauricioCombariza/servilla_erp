@@ -13,7 +13,7 @@ type Origen = Pick<Revision, "archivo_nombre" | "archivo_sha256" | "ya_ingresado
 
 /**
  * Reemplaza ordene1 + subirord / subirbcs / subir51 del SCO. El ERP revisa y envía; el SCO escribe la
- * orden y las guías. El número es el del cuaderno.
+ * orden y las guías, salvo las directas (ESCRITURA_DIRECTA), que las escribe el ERP. El número es el del cuaderno.
  */
 export function IngresoOrdenesPage() {
   const qc = useQueryClient();
@@ -29,10 +29,12 @@ export function IngresoOrdenesPage() {
   const [error, setError] = useState("");
   const [errorNumero, setErrorNumero] = useState("");
   const [enviada, setEnviada] = useState("");
+  const [piloto, setPiloto] = useState(false);
 
   const opciones = useQuery({ queryKey: ["ingreso-ordenes-opciones"], queryFn: ingresoOrdenesApi.opciones });
   const op = opciones.data;
   const layout = op?.layouts.find((l) => l.id === layoutId) ?? null;
+  const directa = op?.directa === "si" || (op?.directa === "piloto" && piloto && destinoGuias === "serial_cliente");
   const f_radica = o.f_radica || op?.f_radica || "";
 
   function recibir(r: Revision, destino: Destino) {
@@ -63,11 +65,15 @@ export function IngresoOrdenesPage() {
       numero: Number(o.numero), destino: destinoGuias, entidad: o.entidad.trim(), servicio: o.servicio.trim(),
       cod_ser: o.cod_ser.trim(), comentario: o.comentario.trim(), f_radica, f_vence: o.f_vence,
       nro_guia: Number(o.nro_guia || 0), ordenar_por: o.ordenar_por as OrdenGuias, archivo_nombre: origen?.archivo_nombre ?? null,
-      archivo_sha256: origen?.archivo_sha256 ?? null, filas: guias,
+      archivo_sha256: origen?.archivo_sha256 ?? null, directa, filas: guias,
     }),
     onMutate: () => setError(""),
     onSuccess: (r) => {
-      setEnviada(`Orden ${r.orden} enviada con ${r.guias.toLocaleString("es-CO")} guías. Abajo aparece cuando el SCO responda.`);
+      const cuantas = `${r.guias.toLocaleString("es-CO")} guías`;
+      setEnviada(!r.directa ? `Orden ${r.orden} enviada con ${cuantas}. Abajo aparece cuando el SCO responda.`
+        : `Orden ${r.orden} ingresada con ${cuantas}.${r.por_revisar > 0
+          ? ` Antes de imprimirla hay que revisar ${r.por_revisar.toLocaleString("es-CO")} devoluciones, abajo.` : " Ya se puede imprimir."}`);
+      setPiloto(false);
       setGuias([]);
       setOrigen(null);
       setO(VACIA);
@@ -112,6 +118,7 @@ export function IngresoOrdenesPage() {
   }
   function confirmarEnvio() {
     const avisos = [
+      directa && op?.directa === "piloto" && "Va directa: no se puede trabajar en el SCO.",
       sinSector && `${sinSector} guías van sin sector.`,
       origen?.ya_ingresado_en && `Este mismo archivo ya se ingresó en la orden ${origen.ya_ingresado_en}.`,
     ].filter(Boolean).join("\n");
@@ -122,7 +129,8 @@ export function IngresoOrdenesPage() {
     <div className="space-y-5">
       <div>
         <h1 className="text-xl font-semibold">Ingreso de Órdenes</h1>
-        <p className="text-sm text-gray-500">Crea la orden con sus guías y la envía al SCO, que les pone el serial.</p>
+        <p className="text-sm text-gray-500">{op?.directa === "si" ? "Crea la orden con sus guías y les pone el serial."
+          : "Crea la orden con sus guías y la envía al SCO, que les pone el serial."}</p>
       </div>
       {opciones.isError && <p className="text-sm text-red-700">{errorDe(opciones.error, "No se pudieron cargar los clientes y formatos.")}</p>}
       {op?.prueba && (
@@ -130,7 +138,7 @@ export function IngresoOrdenesPage() {
           <b>Modo prueba:</b> el SCO escribe en una copia. Estas órdenes no quedan en los datos reales.
         </p>
       )}
-      {op && !op.aplicador_activo && (
+      {op && op.directa !== "si" && !op.aplicador_activo && (
         <p className="rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800">
           El programa del SCO que recibe las órdenes está detenido. Lo que envíes queda en cola hasta que vuelva.
         </p>
@@ -247,6 +255,12 @@ export function IngresoOrdenesPage() {
           </p>
           <TablaGuias guias={guias} sectores={op?.sectores ?? []} ocupado={ocupado} editando={editando}
             setEditando={setEditando} onGuardar={guardarFila} onQuitar={quitar} />
+          {op?.directa === "piloto" && destinoGuias === "serial_cliente" && (
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={piloto} onChange={(e) => setPiloto(e.target.checked)} />
+              Ingreso directo en el ERP (piloto): esta orden no llega al SCO
+            </label>
+          )}
           <div className="flex flex-wrap items-center gap-3">
             <button type="button" onClick={confirmarEnvio}
               disabled={ocupado || !guias.length || errores > 0 || faltan.length > 0 || !!errorNumero}

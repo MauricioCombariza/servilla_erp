@@ -1,5 +1,7 @@
+import { Fragment, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { errorDe, ingresoOrdenesApi, type Ingreso } from "@/api/ingresoOrdenes";
+import { Devoluciones } from "./Devoluciones";
 
 const ESTADO: Record<Ingreso["estado"], { texto: string; clase: string }> = {
   en_cola: { texto: "en cola", clase: "bg-gray-100 text-gray-700" },
@@ -22,6 +24,7 @@ const enCurso = (x: Ingreso) => x.estado === "en_cola" || x.estado === "en_sco"
 
 export function Historial() {
   const qc = useQueryClient();
+  const [abierta, setAbierta] = useState<number | null>(null);
   const { data = [], isError } = useQuery({
     queryKey: ["ingreso-ordenes"],
     queryFn: ingresoOrdenesApi.historial,
@@ -44,13 +47,15 @@ export function Historial() {
       <div className="overflow-auto rounded-lg border bg-white">
         <table className="min-w-full text-xs">
           <thead className="bg-gray-50 text-left text-gray-600">
-            <tr>{["Orden", "Cliente", "Servicio", "Guías", "Creada", "Estado", "Seriales", "Respuesta del SCO", "Arrastre", ""].map((c) => (
+            <tr>{["Orden", "Cliente", "Servicio", "Guías", "Creada", "Estado", "Seriales", "Respuesta", "Arrastre", ""].map((c) => (
               <th key={c} className="whitespace-nowrap px-2 py-1.5 font-medium">{c}</th>))}</tr>
           </thead>
           <tbody>
             {data.map((x) => (
-              <tr key={x.id} className="border-t">
-                <td className="px-2 py-1 font-semibold">{x.orden}{x.prueba && <span className="font-normal text-amber-700"> · prueba</span>}</td>
+              <Fragment key={x.id}>
+              <tr className="border-t">
+                <td className="px-2 py-1 font-semibold">{x.orden}{x.prueba && <span className="font-normal text-amber-700"> · prueba</span>}
+                  {x.directa && <span className="font-normal text-gray-500"> · directa</span>}</td>
                 <td className="px-2 py-1">{x.entidad}</td>
                 <td className="px-2 py-1">{x.servicio}</td>
                 <td className="px-2 py-1 text-right">{x.guias.toLocaleString("es-CO")}</td>
@@ -65,14 +70,22 @@ export function Historial() {
                     <button type="button" disabled={arrastre.isPending} className="ml-1 whitespace-nowrap text-blue-700 underline disabled:opacity-50"
                       onClick={() => arrastre.mutate(x.id)}>{x.arrastre === "error" ? "Reintentar" : "Correr arrastre"}</button>
                   )}
+                  {x.propuestas > 0 && x.estado !== "anulada" && (
+                    <button type="button" aria-expanded={abierta === x.id} onClick={() => setAbierta(abierta === x.id ? null : x.id)}
+                      className={`ml-1 whitespace-nowrap underline ${x.por_revisar > 0 ? "font-semibold text-amber-800" : "text-blue-700"}`}>
+                      {x.por_revisar > 0 ? `Revisar ${x.por_revisar.toLocaleString("es-CO")} devoluciones` : "Ver devoluciones"}
+                    </button>
+                  )}
                 </td>
                 <td className="px-2 py-1">
-                  {x.estado === "en_cola" && (
+                  {(x.estado === "en_cola" || (x.directa && x.estado === "ingresada")) && (
                     <button type="button" disabled={anular.isPending} className="text-red-700 underline disabled:opacity-50"
                       onClick={() => { if (confirm(`¿Anular la orden ${x.orden}?`)) anular.mutate(x.id); }}>Anular</button>
                   )}
                 </td>
               </tr>
+              {abierta === x.id && <tr><td colSpan={10} className="bg-gray-50 p-3"><Devoluciones ingreso={x.id} /></td></tr>}
+              </Fragment>
             ))}
             {data.length === 0 && !isError && (
               <tr><td colSpan={10} className="px-2 py-3 text-center text-gray-500">Todavía no hay órdenes ingresadas desde el ERP.</td></tr>
