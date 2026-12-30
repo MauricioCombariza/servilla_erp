@@ -80,7 +80,7 @@ async def pendientes(c: AsyncConnection, orden: int | None = None) -> list[Grupo
     return [GrupoPendiente(**f._mapping, por_revisar=f.orden in revisar) for f in filas]
 
 
-def _codigos(leido: str) -> list[str]:
+def codigos(leido: str) -> list[str]:
     """El código de barras lleva un 0 adelante si el serial es de largo impar (impresion_guias), y la FIS puede
     venir rellena de ceros. Primero, tal como se leyó."""
     s = leido.strip()
@@ -89,13 +89,13 @@ def _codigos(leido: str) -> list[str]:
 
 async def buscar(c: AsyncConnection, leido: str) -> Grupo:
     """El grupo de una FIS o de una guía."""
-    codigos = _codigos(leido)
-    if not codigos:
+    leidos = codigos(leido)
+    if not leidos:
         raise NoSePuede("No se leyó ningún código")
     guias = {f.serial: f for f in await c.execute(text("""
         SELECT btrim(serial) AS serial, btrim(coalesce(orden, '')) AS orden, btrim(coalesce(cod_sec, '')) AS cod_sec,
-               origen FROM operacion.guias WHERE serial = ANY(CAST(:s AS text[]))"""), {"s": codigos})}
-    for s in codigos:
+               origen FROM operacion.guias WHERE serial = ANY(CAST(:s AS text[]))"""), {"s": leidos})}
+    for s in leidos:
         if f := guias.get(s):
             if f.origen not in escritura_guias.origenes():
                 raise NoSePuede(f"La guía {s} es del SCO: se pasa a cajonera allá")
@@ -104,8 +104,8 @@ async def buscar(c: AsyncConnection, leido: str) -> Grupo:
         fichas = {f.serial: f for f in await c.execute(text("""
             SELECT btrim(serial) AS serial, btrim(coalesce(orden, '')) AS orden,
                    btrim(coalesce(cod_sec, '')) AS cod_sec FROM legacy.cajon
-             WHERE NOT _borrado AND btrim(serial) = ANY(CAST(:s AS text[])) ORDER BY _recno"""), {"s": codigos})}
-        for s in codigos:
+             WHERE NOT _borrado AND btrim(serial) = ANY(CAST(:s AS text[])) ORDER BY _recno"""), {"s": leidos})}
+        for s in leidos:
             if f := fichas.get(s):
                 return Grupo(orden=f.orden, cod_sec=f.cod_sec)
     raise NoSePuede(f"El código {leido.strip()} no es de una guía ni de una ficha de cajonera")

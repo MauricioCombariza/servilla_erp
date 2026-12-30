@@ -41,6 +41,7 @@ from app.routers.seguimiento import router as seguimiento_router
 from app.routers.tiempo_entrega import router as tiempo_entrega_router
 from app.routers.consulta_ordenes import router as consulta_ordenes_router
 from app.routers.cajonera import router as cajonera_router
+from app.routers.escaneo_guias import router as escaneo_guias_router
 from app.routers.ingreso_ordenes import router as ingreso_ordenes_router
 from app.config import settings
 from app.database import AsyncSessionLocal, engine
@@ -129,6 +130,7 @@ app.include_router(tiempo_entrega_router)
 app.include_router(consulta_ordenes_router)
 app.include_router(ingreso_ordenes_router)
 app.include_router(cajonera_router)
+app.include_router(escaneo_guias_router)
 
 
 @app.get("/health")

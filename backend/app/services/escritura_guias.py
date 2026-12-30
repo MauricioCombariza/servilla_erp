@@ -28,7 +28,7 @@ Conexion = AsyncConnection | AsyncSession
 # Lo que se puede cambiar, con su tipo en Postgres. Los nombres van al SQL: nunca salen de lo que llega de afuera.
 CAMPOS = {
     "retorno": "text", "cod_mot": "text", "motivo": "text", "f_ret": "date", "lote": "text", "usua_ret": "text",
-    "ret_esc": "text", "cod_esc": "text", "mot_esc": "text", "f_esc": "date", "lot_esc": "text",
+    "ret_esc": "text", "cod_esc": "text", "mot_esc": "text", "f_esc": "date", "lot_esc": "text", "imagen": "text",
     "cod_sec": "text", "ruta": "text", "oficina": "text", "planilla": "text", "cod_men": "text", "f_lleva": "date",
 }
 
@@ -65,29 +65,36 @@ async def _grupo(c: Conexion) -> int:
 
 async def cambiar(c: Conexion, seriales: Sequence[str], valores: Mapping[str, str | date | None], *, tipo: str,
                   espera: Mapping[str, Collection[str]], usuario_id: int | None, planilla: str | None = None,
-                  lote: str | None = None) -> Resultado:
-    """Pone `valores` en las guías que estén en `espera` (campo → valores permitidos, sin espacios; '' = vacío)."""
+                  lote: str | None = None, imagenes: Mapping[str, str] | None = None) -> Resultado:
+    """Pone `valores` en las guías que estén en `espera` (campo → valores permitidos, sin espacios; '' = vacío).
+    `imagenes` (serial → imagen) es lo único que cambia de una guía a otra."""
     if not valores or not (valores.keys() | espera.keys()) <= CAMPOS.keys():
         raise ValueError(f"campos no válidos: {sorted((valores.keys() | espera.keys()) - CAMPOS.keys())}")
     permitidos, seriales = origenes(), _unicos(seriales)
+    campos = [*valores, *(["imagen"] if imagenes is not None else [])]
+    imagen = une = ""
+    if imagenes is not None:
+        imagen = ", imagen = coalesce(nullif(i.imagen, ''), g.imagen)"
+        une = "LEFT JOIN unnest(CAST(:i_s AS text[]), CAST(:i_i AS text[])) AS i(serial, imagen) ON i.serial = a.serial"
     grupo = await _grupo(c)
     # La condición se vuelve a mirar al obtener el bloqueo: si otra persona la movió mientras tanto, no entra.
     # ORDER BY: dos planillas a la vez bloquean en el mismo orden y no se traban entre sí.
     condicion = "".join(f" AND btrim(coalesce(g.{x}::text, '')) = ANY(CAST(:e_{x} AS text[]))" for x in espera)
     aplicadas = set(await c.scalars(text(f"""
         WITH a AS MATERIALIZED (
-            SELECT g.id, {_estado('g', valores)} AS antes FROM operacion.guias g
+            SELECT g.id, g.serial, {_estado('g', campos)} AS antes FROM operacion.guias g
              WHERE g.serial = ANY(CAST(:s AS text[])) AND g.origen = ANY(CAST(:o AS text[])){condicion}
              ORDER BY g.id FOR UPDATE),
         u AS (
-            UPDATE operacion.guias g SET {', '.join(f'{x} = CAST(:v_{x} AS {CAMPOS[x]})' for x in valores)},
+            UPDATE operacion.guias g SET {', '.join(f'{x} = CAST(:v_{x} AS {CAMPOS[x]})' for x in valores)}{imagen},
                    origen = 'erp', actualizado = now()
-              FROM a WHERE g.id = a.id RETURNING g.serial, a.antes, {_estado('g', valores)} AS despues)
+              FROM a {une} WHERE g.id = a.id RETURNING g.serial, a.antes, {_estado('g', campos)} AS despues)
         INSERT INTO operacion.movimientos_guia (serial, tipo, antes, despues, planilla, lote, usuario_id, grupo)
         SELECT serial, :tipo, antes, despues, :planilla, :lote, :u, :g FROM u RETURNING serial
     """), {"s": seriales, "o": permitidos, "tipo": tipo, "planilla": planilla, "lote": lote, "u": usuario_id,
            "g": grupo, **{f"e_{x}": sorted(v) for x, v in espera.items()},
-           **{f"v_{x}": v for x, v in valores.items()}}))
+           **{f"v_{x}": v for x, v in valores.items()},
+           **({"i_s": list(imagenes), "i_i": list(imagenes.values())} if imagenes is not None else {})}))
     return Resultado(grupo, [s for s in seriales if s in aplicadas], [s for s in seriales if s not in aplicadas])
 
 
@@ -106,7 +113,7 @@ async def deshacer(c: Conexion, grupo: int, *, usuario_id: int | None,
             SELECT g.id, m.id AS mov, m.antes, m.despues, m.planilla, m.lote
               FROM operacion.guias g JOIN operacion.movimientos_guia m ON m.serial = g.serial
              WHERE m.grupo = :g AND m.tipo <> 'deshacer' AND m.deshecho_en IS NULL
-               AND g.serial = ANY(CAST(:s AS text[])) AND g.origen = ANY(CAST(:o AS text[]))
+               AND m.serial = ANY(CAST(:s AS text[])) AND g.origen = ANY(CAST(:o AS text[]))
                AND {_estado('g', CAMPOS)} @> m.despues
              ORDER BY g.id FOR UPDATE OF g, m),
         u AS (UPDATE operacion.guias g SET {vuelve}, origen = 'erp', actualizado = now()

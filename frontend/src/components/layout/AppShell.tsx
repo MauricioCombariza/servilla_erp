@@ -46,6 +46,7 @@ const navItems = [
   { to: "/tiempo-entrega", label: "Tiempo de Entrega", icon: Timer, pageKey: "tiempo_entrega" },
   { to: "/ingreso-ordenes", label: "Ingreso de Órdenes", icon: FilePlus2, pageKey: "ingreso_ordenes" },
   { to: "/cajonera", label: "Cajonera", icon: Archive, pageKey: "cajonera" },
+  { to: "/escaneo-guias", label: "Entregas y Devoluciones", icon: ScanLine, pageKey: "escaneo_guias" },
   { to: "/consulta-ordenes", label: "Consulta de Órdenes", icon: FileSearch, pageKey: "consulta_ordenes" },
   { to: "/seguimiento", label: "Tareas y Proyectos", icon: ListChecks, pageKey: "seguimiento_tareas" },
   { to: "/admin/usuarios-roles", label: "Administración", icon: ShieldCheck, adminOnly: true },
