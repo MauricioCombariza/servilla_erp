@@ -35,7 +35,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -100,6 +100,16 @@ _SQL_CAMBIADAS = text("""
            cod_men, retorno, ret_esc, motivo, datos_cliente->>'courrier' AS courrier, actualizado
       FROM operacion.guias
      WHERE actualizado > :marca
+       AND (f_emi >= :corte OR f_esc >= :corte)
+       AND f_emi <= :hoy
+""")
+# Las que acaba de escribir el ERP, por serial y no por `actualizado`: now() es la hora en que empezó la
+# transacción, y la marca del ETL podría haberla pasado ya.
+_SQL_ESCRITAS = text("""
+    SELECT serial, orden, no_entidad, f_emi, f_esc, ciudad1, cod_sec, planilla, lot_esc,
+           cod_men, retorno, ret_esc, motivo, datos_cliente->>'courrier' AS courrier
+      FROM operacion.guias
+     WHERE serial = ANY(CAST(:s AS text[]))
        AND (f_emi >= :corte OR f_esc >= :corte)
        AND f_emi <= :hoy
 """)
@@ -258,15 +268,39 @@ async def actualizar_cambiadas(
         if crudo.empty:
             return None, marca
         nueva = max(crudo.pop("actualizado")).to_pydatetime()
-        courier_externo = await cargar_courier_externo(db)
-        df = a_csv(transformar_dashboard(crudo, courier_externo, hoy=pd.Timestamp(hoy)))
-        r = await ordenes_service.procesar_chunks(_en_bloques(df), db, con_ordenes=False)
+        r = await _pasar(db, crudo, hoy)
+    return r, nueva
+
+
+async def _pasar(db: AsyncSession, crudo: pd.DataFrame, hoy: date) -> CargaMasivaResult:
+    """Un lote parcial a seriales_gestion, sin tocar `ordenes`. Con el candado tomado."""
+    courier_externo = await cargar_courier_externo(db)
+    df = a_csv(transformar_dashboard(crudo, courier_externo, hoy=pd.Timestamp(hoy)))
+    r = await ordenes_service.procesar_chunks(_en_bloques(df), db, con_ordenes=False)
     # procesar_chunks no lanza si falla un lote: lo deja en errores. Sin esto la marca avanzaría
     # y esas guías no llegarían hasta la corrida diaria.
     fallas = [e for e in r.errores if e.startswith("Error")]
     if fallas:
         raise RuntimeError(f"la carga de guías cambiadas tuvo errores: {fallas[0][:300]}")
-    return r, nueva
+    return r
+
+
+async def despues_de_escribir(seriales: Sequence[str]) -> None:
+    """Pasa a seriales_gestion las guías que acaba de escribir el ERP. Se llama después del commit.
+
+    No lanza: la guía ya quedó bien escrita, y la corrida de las 03:35 repite lo que falte."""
+    if not seriales or settings.gestion_fuente != "guias" or not settings.gestion_incremental:
+        return
+    try:
+        async with _candado, AsyncSessionLocal() as db:
+            hoy = datetime.now(ZONA).date()
+            res = await db.execute(_SQL_ESCRITAS, {
+                "s": list(seriales), "corte": hoy - timedelta(days=DIAS_VENTANA), "hoy": hoy})
+            crudo = pd.DataFrame(res.fetchall(), columns=list(res.keys()))
+            if not crudo.empty:
+                await _pasar(db, crudo, hoy)
+    except Exception:
+        log.exception("gestion_guias: no se pasaron %d guías escritas por el ERP", len(seriales))
 
 
 async def despues_del_etl(r: ResultadoEtl) -> None:

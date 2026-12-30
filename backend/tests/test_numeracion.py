@@ -77,3 +77,21 @@ async def test_historico_y_serial_invalidos():
             await numeracion.iniciar_serial(c, "26O1", "1674686347")
         with pytest.raises(ValueError):
             await numeracion.iniciar_serial(c, "8853", "1674686348")  # dígito verificador malo
+
+
+async def test_rango_del_piloto_se_agota_y_el_corte_lo_quita():
+    async with engine.begin() as c:
+        await numeracion.iniciar_planilla(c, 111740, tope=111742)
+        assert [await numeracion.tomar_planilla(c) for _ in range(2)] == [111741, 111742]
+        with pytest.raises(numeracion.SerieAgotada):
+            await numeracion.tomar_planilla(c)
+        await numeracion.iniciar_planilla(c, 111790)  # corte: el último del SCO, que ya va más adelante
+        assert await numeracion.tomar_planilla(c) == 111791
+
+
+async def test_planilla_de_ciudades_es_otra_serie():
+    async with engine.begin() as c:
+        await numeracion.iniciar_planilla(c, 111740)
+        await numeracion.iniciar_planilla_ciudad(c, 351900)
+        assert await numeracion.tomar_planilla_ciudad(c) == 351901
+        assert await numeracion.tomar_planilla(c) == 111741

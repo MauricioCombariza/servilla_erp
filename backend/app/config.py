@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -107,6 +109,9 @@ class Settings(BaseSettings):
     # Crear planillas de ciudades (planilla_ciudad_crear.py). Encender solo con plan_ciu.prg y el replicador
     # nuevo instalados
     planilla_ciudad_crear: bool = False
+    # Corte del SCO (escritura_guias.py): "no" = todo sale por el puente y escribe el SCO; "piloto" = solo
+    # las órdenes marcadas como directas al ingresarlas viven en el ERP; "si" = el ERP escribe todo
+    escritura_directa: Literal["no", "piloto", "si"] = "no"
     # Histórico del SCO de cada destino. El de los clientes generales cambia con el año
     ingreso_historico_general: str = "2601"
     ingreso_historico_bcs: str = "8853"
