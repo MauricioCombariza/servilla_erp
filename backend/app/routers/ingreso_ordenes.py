@@ -27,12 +27,14 @@ from app.schemas.ingreso_ordenes import (
     Ingreso,
     LayoutCliente,
     LayoutGuardar,
+    ListaSectores,
     Opciones,
     OrdenImprimir,
     RevisarEntrada,
     Revision,
+    SectorEntrada,
 )
-from app.services import cifrado_s6, guias_consulta, impresion_guias, ingreso_arrastre, ingreso_directo
+from app.services import cifrado_s6, guias_consulta, impresion_guias, ingreso_arrastre, ingreso_directo, ingreso_sectores
 from app.services import ingreso_ordenes as svc
 from app.services.arrastre import SinClaves
 from app.services.escritura_guias import EscrituraApagada
@@ -234,6 +236,39 @@ async def decidir_devoluciones(ingreso: int, body: DecidirEntrada, db: AsyncSess
     await db.commit()
 
 
+@router.get("/{ingreso}/sectores", response_model=ListaSectores)
+async def sectores(request: Request, ingreso: int, buscar: str = Query("", max_length=30),
+                   db: AsyncSession = Depends(get_db), usuario: dict = _auth):
+    """Las guías sin sector, o la que se busque. Trae direcciones: queda en audit.accesos."""
+    c = await db.connection()
+    try:
+        r = await ingreso_sectores.listar(c, ingreso, buscar.strip())
+    except ingreso_directo.NoSePuede as err:
+        raise HTTPException(status_code=409, detail=str(err))
+    except cifrado_s6.SinLlaves:
+        raise HTTPException(status_code=503, detail="No se pueden mostrar las direcciones (faltan las llaves de cifrado)")
+    if r.guias:
+        await guias_consulta.registrar_acceso(
+            c, usuario=usuario, ip=ip_de(request), equipo=request.headers.get("user-agent"),
+            recurso=ingreso_sectores.RECURSO, modo="buscar" if buscar.strip() else "sin_sector", termino=str(r.orden),
+            seriales=[g["serial"] for g in r.guias])
+        await db.commit()
+    return ListaSectores(orden=r.orden, sin_sector=r.sin_sector, impresa=r.impresa, guias=r.guias)
+
+
+@router.post("/{ingreso}/sectores", status_code=204)
+async def cambiar_sector(ingreso: int, body: SectorEntrada, db: AsyncSession = Depends(get_db), usuario: dict = _auth):
+    try:
+        await ingreso_sectores.cambiar(await db.connection(), ingreso, body.secuencias, body.sector,
+                                       usuario_id=usuario.get("id"))
+    except (ingreso_directo.NoSePuede, EscrituraApagada) as err:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail=str(err))
+    except cifrado_s6.SinLlaves:
+        raise HTTPException(status_code=503, detail="No se puede cambiar el sector (faltan las llaves de cifrado)")
+    await db.commit()
+
+
 # ── Impresión de guías ───────────────────────────────────────────────────────────
 
 async def _impresion(c: AsyncConnection, orden: int) -> impresion_guias.Impresion:
@@ -256,7 +291,7 @@ async def orden_para_imprimir(orden: int = Path(ge=1, le=999_999), db: AsyncSess
     return OrdenImprimir(orden=orden, entidad=impresion_guias.t(g, "no_entidad"),
                          servicio=impresion_guias.t(g, "n_servicio"), guias=len(imp.guias), aliadas=imp.aliadas,
                          sin_arrastre=imp.sin_arrastre, ordenar_por=imp.ordenar_por,
-                         pendiente=imp.pendiente, por_revisar=imp.por_revisar, formatos=imp.formatos,
+                         pendiente=imp.pendiente, por_revisar=imp.por_revisar, sin_sector=imp.sin_sector, formatos=imp.formatos,
                          partes=impresion_guias.partes(imp))
 
 

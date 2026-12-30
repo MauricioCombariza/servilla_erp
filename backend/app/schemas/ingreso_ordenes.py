@@ -135,6 +135,7 @@ class OrdenImprimir(BaseModel):
     ordenar_por: Literal["archivo", "sector"]
     pendiente: str | None  # qué falta para imprimir: el sector definitivo o las devoluciones por revisar
     por_revisar: int
+    sin_sector: int  # de una orden directa: se corrigen en el ERP antes de imprimir
     partes: int  # una orden grande sale en varios archivos
 
 
@@ -161,6 +162,7 @@ class Ingreso(BaseModel):
     directa: bool
     propuestas: int  # devoluciones que sugirió la historia
     por_revisar: int  # las que falta decidir: la orden no se imprime
+    sin_sector: int  # solo de las directas: las del SCO se corrigen allá
 
 
 class Devolucion(BaseModel):
@@ -176,3 +178,25 @@ class Devolucion(BaseModel):
 class DecidirEntrada(BaseModel):
     secuencias: list[int] = Field(min_length=1, max_length=MAX_FILAS)
     devolver: bool
+
+
+class GuiaSector(BaseModel):
+    secuencia: int
+    serial: str
+    ciudad: str
+    barrio: str
+    direccion: str
+    sector: str
+    se_puede: bool  # False: ya pasó a cajonera, es de una aliada o está como devolución
+
+
+class ListaSectores(BaseModel):
+    orden: int
+    sin_sector: int
+    impresa: bool  # las que cambien hay que volverlas a imprimir
+    guias: list[GuiaSector]
+
+
+class SectorEntrada(BaseModel):
+    secuencias: list[int] = Field(min_length=1, max_length=MAX_FILAS)
+    sector: _texto(10, 1)  # type: ignore[valid-type]

@@ -69,6 +69,11 @@ class Impresion:
         return ["chica"] if t(self.guias[0], "no_entidad").upper().startswith("PRONTI") else ["prueba", "chica"]
 
     @property
+    def sin_sector(self) -> int:
+        """De una orden directa. Las del SCO se corrigen allá."""
+        return sum(not t(g, "cod_sec") for g in self.guias) if self.directa else 0
+
+    @property
     def sin_arrastre(self) -> int:
         """Las que arrastre.prg todavía tomaría: sin números en dir_num, sin E50 y que no sean *DEV."""
         if self.directa:

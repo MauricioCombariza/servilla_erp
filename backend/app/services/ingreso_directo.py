@@ -71,7 +71,7 @@ async def _configuracion(c: AsyncConnection, entidad: str) -> dict[str, Any]:
     return {k: o[k] for k in _CONFIGURACION if o.get(k) is not None}
 
 
-async def _cajas(c: AsyncConnection, comentario: str) -> dict[str, str]:
+async def cajas_por_sector(c: AsyncConnection, comentario: str) -> dict[str, str]:
     """barrd2 de los clientes generales: caja del sector y, si la orden trae comentario, el ciclo."""
     if not await arrastre.existe(c, "sec_uni"):
         return {}
@@ -143,7 +143,7 @@ async def escribir(c: AsyncConnection, ingreso: int, orden: Orden, guias: Sequen
 
     config = await _configuracion(c, entidad)
     reglas, faltan = await arrastre.cargar_reglas(c, crudas, corregir=config.get("t_dir_cor") == "T")
-    cajas = await _cajas(c, comentario) if orden.destino == "general" else {}
+    cajas = await cajas_por_sector(c, comentario) if orden.destino == "general" else {}
     # barrd2 se llena con el sector de antes del arrastre, como en ord_erp
     nuevas = [replace(arrastre.recien_ingresada(g, orden.destino, reglas), barrd2=cajas.get(g.cod_sec, ""))
               for g in crudas]

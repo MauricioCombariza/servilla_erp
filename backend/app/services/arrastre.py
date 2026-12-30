@@ -424,6 +424,17 @@ async def _correcciones(c: Conexion, guias: Sequence[Guia]) -> dict[Llave, Corre
     return {(f.e, f.i, f.n): Correccion(f.a_dirdes1, f.dirdes2, f.cod_sec) for f in filas}
 
 
+async def cargar_rutas(c: Conexion) -> dict[tuple[str, str], list[tuple[str, str]]] | None:
+    """bas_eje para `ruta_de`. None si todavía no ha llegado del SCO."""
+    ejes = await _filas(c, "bas_eje")
+    if ejes is None:
+        return None
+    rutas: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for f in sorted(ejes, key=lambda f: _t(f, "eje")):  # el índice va por eje; empate, por registro
+        rutas.setdefault((_t(f, "ciudad1"), _t(f, "cod_sec")[:6].rstrip()), []).append((_t(f, "eje"), _t(f, "ruta")))
+    return rutas
+
+
 async def cargar_reglas(c: Conexion, guias: Sequence[Guia], *, corregir: bool) -> tuple[Reglas, list[str]]:
     """Las tablas y lo que falta. Con algo en la lista, el resultado NO es el del arrastre completo."""
     faltan: list[str] = []
@@ -439,14 +450,9 @@ async def cargar_reglas(c: Conexion, guias: Sequence[Guia], *, corregir: bool) -
         columnas = sorted(k for k in estados[0] if not k.startswith("_")) if estados else "no está"
         faltan.append(f"tab_est: sin devoluciones por historia (columnas: {columnas})")
         estados = []
-    ejes = await _filas(c, "bas_eje")
-    rutas: dict[tuple[str, str], list[tuple[str, str]]] | None = None
-    if ejes is None:
+    rutas = await cargar_rutas(c)
+    if rutas is None:
         faltan.append("bas_eje: la ruta no se compara")
-    else:
-        rutas = {}
-        for f in sorted(ejes, key=lambda f: _t(f, "eje")):  # el índice va por eje; empate, por registro
-            rutas.setdefault((_t(f, "ciudad1"), _t(f, "cod_sec")[:6].rstrip()), []).append((_t(f, "eje"), _t(f, "ruta")))
     por_historia: dict[str, tuple[str, str]] = {}
     dudosas = 0
     for f in estados:

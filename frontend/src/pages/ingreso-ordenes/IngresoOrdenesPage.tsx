@@ -274,7 +274,7 @@ export function IngresoOrdenesPage() {
           </div>
         </section>
       )}
-      <Historial />
+      <Historial sectores={op?.sectores ?? []} />
       <ImprimirGuias />
     </div>
   );

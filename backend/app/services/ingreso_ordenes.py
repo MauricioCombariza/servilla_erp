@@ -343,6 +343,10 @@ async def listar(c: AsyncConnection, limite: int = 50, ingreso: int | None = Non
                    AND p.devolver IS NULL) AS por_revisar,
                (SELECT count(*) FROM operacion.ingreso_guias p WHERE p.ingreso_id = o.id
                    AND p.propuesta IS NOT NULL) AS propuestas,
+               CASE WHEN o.directa AND o.anulado_en IS NULL THEN
+                   (SELECT count(*) FROM operacion.ingreso_guias p JOIN operacion.guias g ON g.serial = p.serial
+                     WHERE p.ingreso_id = o.id AND btrim(coalesce(g.cod_sec, '')) = '' AND btrim(g.retorno) = 'i')
+                   ELSE 0 END AS sin_sector,
                s.entregado_en, r.linea, a.id AS a_id, a.entregado_en IS NOT NULL AS a_entregado, a.linea AS a_linea
           FROM operacion.ingreso_ordenes o
           LEFT JOIN puente.orden_salida s ON s.id = o.id
