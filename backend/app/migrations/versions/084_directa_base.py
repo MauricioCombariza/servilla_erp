@@ -9,16 +9,16 @@ Con ESCRITURA_DIRECTA=no nada de esto se usa y el puente sigue igual.
 - operacion.movimientos_guia: `grupo` junta lo que se hizo de una vez, para deshacerlo completo; un movimiento
   deshecho dice cuándo y en qué grupo. Tipos nuevos: ciudad, devolucion y deshacer.
 
-Revision ID: 083
-Revises: 082
+Revision ID: 084
+Revises: 083
 Create Date: 2026-12-30
 """
 from typing import Sequence, Union
 
 from alembic import op
 
-revision: str = "083"
-down_revision: Union[str, None] = "082"
+revision: str = "084"
+down_revision: Union[str, None] = "083"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
