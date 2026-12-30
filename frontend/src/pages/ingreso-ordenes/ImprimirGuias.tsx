@@ -57,6 +57,11 @@ export function ImprimirGuias() {
                 : "Espera unos minutos y busca otra vez para imprimirlas en el orden correcto."}
             </p>
           )}
+          {r.sin_sector > 0 && (
+            <p className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+              {r.sin_sector.toLocaleString("es-CO")} {r.sin_sector === 1 ? "guía va" : "guías van"} sin sector. Puedes ponérselo arriba, en Últimas órdenes, antes de imprimir.
+            </p>
+          )}
           {r.sin_arrastre > 0 && !r.pendiente && (
             <p className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
               {r.sin_arrastre.toLocaleString("es-CO")} guías todavía no han pasado por arrastre: saldrían sin la dirección y el sector corregidos.

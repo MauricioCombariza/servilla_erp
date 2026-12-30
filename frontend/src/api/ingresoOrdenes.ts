@@ -88,6 +88,25 @@ export interface Ingreso {
   /** Devoluciones que sugirió la historia y las que falta decidir. */
   propuestas: number;
   por_revisar: number;
+  /** Guías sin sector de una orden directa. */
+  sin_sector: number;
+}
+
+export interface GuiaSector {
+  secuencia: number;
+  serial: string;
+  ciudad: string;
+  barrio: string;
+  direccion: string;
+  sector: string;
+  se_puede: boolean;
+}
+
+export interface ListaSectores {
+  orden: number;
+  sin_sector: number;
+  impresa: boolean;
+  guias: GuiaSector[];
 }
 
 export interface Devolucion {
@@ -116,6 +135,7 @@ export interface OrdenImprimir {
   /** Qué falta para poder imprimirla: el arrastre o las devoluciones por revisar. */
   pendiente: string | null;
   por_revisar: number;
+  sin_sector: number;
   formatos: FormatoGuia[];
   partes: number;
 }
@@ -144,6 +164,10 @@ export const ingresoOrdenesApi = {
   devoluciones: (id: number) => api.get<Devolucion[]>(`/ingreso-ordenes/${id}/devoluciones`).then((r) => r.data),
   decidir: (id: number, secuencias: number[], devolver: boolean) =>
     api.post(`/ingreso-ordenes/${id}/devoluciones`, { secuencias, devolver }),
+  sectoresDe: (id: number, buscar: string) =>
+    api.get<ListaSectores>(`/ingreso-ordenes/${id}/sectores`, { params: { buscar } }).then((r) => r.data),
+  cambiarSector: (id: number, secuencias: number[], sector: string) =>
+    api.post(`/ingreso-ordenes/${id}/sectores`, { secuencias, sector }),
   anular: (id: number) => api.post(`/ingreso-ordenes/${id}/anular`),
   guardarLayout: (l: Omit<LayoutCliente, "id">) =>
     api.put<LayoutCliente>("/ingreso-ordenes/layouts", l).then((r) => r.data),

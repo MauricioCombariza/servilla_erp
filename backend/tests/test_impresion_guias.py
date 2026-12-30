@@ -138,7 +138,7 @@ async def test_orden_para_imprimir(orden):
     r = await client.get("/api/ingreso-ordenes/impresion/900100", headers=cab)
     assert r.status_code == 200, r.text
     assert r.json() == {"orden": 900100, "entidad": "CLIENTE X", "servicio": "SOBRES", "guias": 3, "aliadas": 0,
-                        "sin_arrastre": 1, "ordenar_por": "archivo", "pendiente": None, "por_revisar": 0,
+                        "sin_arrastre": 1, "ordenar_por": "archivo", "pendiente": None, "por_revisar": 0, "sin_sector": 0,
                         "formatos": ["prueba", "chica"], "partes": 1}
     imp = await svc.leer(await db.connection(), 900100)
     assert [g["secuencia"] for g in imp.guias] == ["8", "10", "11"]  # por número, no por texto
