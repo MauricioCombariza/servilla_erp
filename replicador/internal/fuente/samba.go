@@ -196,6 +196,21 @@ func (s Samba) Abrir(ctx context.Context, recurso, ruta string) (io.ReadCloser, 
 		}
 		return &lectorSamba{f: a.f, dir: dir, fin: fin, cmd: cmd, errb: errb}, nil
 	case err := <-fin:
+		if err == nil {
+			// Un archivo que cabe entero en la FIFO: smbclient lo escribió y terminó antes de que se
+			// viera el Open, y las dos señales quedan listas a la vez. Si de verdad la abrió, el Open
+			// ya volvió o está por volver, y los datos siguen en la FIFO.
+			select {
+			case a := <-ch:
+				if a.err != nil {
+					os.RemoveAll(dir)
+					return nil, a.err
+				}
+				fin <- nil // lo espera Close
+				return &lectorSamba{f: a.f, dir: dir, fin: fin, cmd: cmd, errb: errb}, nil
+			case <-time.After(time.Second):
+			}
+		}
 		// smbclient terminó sin abrir la FIFO (clave mala, archivo que no existe...): se abre
 		// un escritor para destrabar el Open del lector y se devuelve el error.
 		// O_RDWR y no O_WRONLY|O_NONBLOCK: este último falla (ENXIO) si el lector todavía no

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -116,6 +117,38 @@ func TestSambaCerrarAntesDeTerminar(t *testing.T) {
 	r.Close() // smbclient muere por tubería rota: no debe quedar colgado
 }
 
+// Un archivo pequeño cabe entero en la FIFO: smbclient termina sin que nadie haya leído, y "terminó" y "abrió"
+// quedan listos a la vez. Los datos no se pueden perder (falló en la CI del 2026-12-30).
+func TestSambaArchivoPequeno(t *testing.T) {
+	s := preparar(t, "buena")
+	os.WriteFile(filepath.Join(os.Getenv("DATOS"), "corto.txt"), []byte("OK|1"), 0o644)
+	os.WriteFile(filepath.Join(os.Getenv("DATOS"), "vacio.txt"), nil, 0o644)
+	var g sync.WaitGroup
+	for i := range 200 {
+		archivo, espera := "corto.txt", "OK|1"
+		if i%4 == 0 {
+			archivo, espera = "vacio.txt", ""
+		}
+		g.Add(1)
+		go func() {
+			defer g.Done()
+			r, err := s.Abrir(context.Background(), "guias", archivo)
+			if err != nil {
+				t.Errorf("%s: %v", archivo, err)
+				return
+			}
+			b, err := io.ReadAll(r)
+			if err != nil || string(b) != espera {
+				t.Errorf("%s: %q %v", archivo, b, err)
+			}
+			if err := r.Close(); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	g.Wait()
+}
+
 func TestSambaErrores(t *testing.T) {
 	ctx := context.Background()
 	s := preparar(t, "buena")
@@ -127,6 +160,12 @@ func TestSambaErrores(t *testing.T) {
 	}
 	if _, err := s.Abrir(ctx, "otro", "x"); err == nil {
 		t.Fatal("recurso sin configurar debe fallar")
+	}
+	// smbclient a veces termina en 0 sin haber traído nada: debe ser un error y no quedarse esperando
+	mudo := preparar(t, "buena")
+	os.WriteFile(mudo.Binario, []byte("#!/bin/sh\necho NT_STATUS_ACCESS_DENIED\n"), 0o755)
+	if _, err := mudo.Abrir(ctx, "guias", "guia2601.his"); err == nil || !strings.Contains(err.Error(), "ACCESS_DENIED") {
+		t.Fatalf("esperaba el aviso de smbclient: %v", err)
 	}
 	m := preparar(t, "mala")
 	if _, err := m.Abrir(ctx, "guias", "guia2601.his"); err == nil || !strings.Contains(err.Error(), "LOGON_FAILURE") {
