@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { DollarSign, Pencil, Trash2, CheckCircle2, X, ChevronDown, ChevronRight, SlidersHorizontal, AlertTriangle } from "lucide-react";
+import { DollarSign, Pencil, Trash2, CheckCircle2, X, ChevronDown, ChevronRight, SlidersHorizontal, AlertTriangle, Combine } from "lucide-react";
 import api from "@/api/client";
 import { personalApi } from "@/api/personal";
 import { CurrencyCell } from "@/components/ui/CurrencyCell";
@@ -30,6 +30,7 @@ interface PlanillaCalculada {
 interface PrefacturaPlanilla {
   id: number;
   planilla: string;
+  cod_mensajero: string | null;
   fecha_escaner: string | null;
   cantidad_local: number;
   cantidad_nacional: number;
@@ -43,6 +44,8 @@ interface PrefacturaPlanilla {
 interface PrefacturaCourier {
   id: number;
   cod_mensajero: string;
+  /** Sucursales incluidas; más de una si la prefactura es unificada. */
+  codigos: string[];
   mensajero_nombre: string | null;
   fecha_generacion: string;
   periodo_desde: string | null;
@@ -66,6 +69,8 @@ interface FacturaCourierCxp {
   id: number;
   prefactura_id: number;
   cod_mensajero: string;
+  /** Sucursales incluidas; más de una si la prefactura es unificada. */
+  codigos: string[];
   mensajero_nombre: string | null;
   numero_factura: string;
   fecha_emision: string | null;
@@ -78,11 +83,12 @@ interface FacturaCourierCxp {
 }
 
 const pagosApi = {
-  planillas: (params: { cod_mensajero: string; desde: string; hasta: string }) =>
+  planillas: (params: { cod_mensajero: string; unificar: boolean; desde: string; hasta: string }) =>
     api.get<PlanillaCalculada[]>("/pagos-ciudades/planillas", { params }),
   crearPrefactura: (data: object) => api.post<PrefacturaCourier>("/pagos-ciudades/prefacturas", data),
   listarPrefacturas: (params?: object) => api.get<PrefacturaCourier[]>("/pagos-ciudades/prefacturas", { params }),
   aprobarPrefactura: (id: number) => api.post<PrefacturaCourier>(`/pagos-ciudades/prefacturas/${id}/aprobar`),
+  unificarPrefacturas: (ids: number[]) => api.post<PrefacturaCourier>("/pagos-ciudades/prefacturas/unificar", { ids }),
   ajustarMonto: (id: number, data: { valor_ajustado: number | null; notas_ajuste: string | null }) =>
     api.put<PrefacturaCourier>(`/pagos-ciudades/prefacturas/${id}/ajuste`, data),
   eliminarPrefactura: (id: number) => api.delete(`/pagos-ciudades/prefacturas/${id}`),
@@ -104,6 +110,38 @@ const ESTADO_CXP_STYLE: Record<string, string> = {
   vencida: "bg-red-50 text-red-700",
   pagada: "bg-green-50 text-green-700",
 };
+
+/** Un courier con varias sucursales tiene un código por sucursal y el mismo nombre (p.ej. Domina). */
+const claveNombre = (nombre: string) => nombre.trim().toLowerCase();
+
+interface OpcionCourier {
+  valor: string;
+  etiqueta: string;
+  codMensajero: string;
+  unificar: boolean;
+}
+
+/** Un courier por opción; los que tienen varias sucursales llevan primero la opción unificada. */
+function opcionesCourier(couriers: { codigo: string; nombre_completo: string }[]): OpcionCourier[] {
+  const grupos = new Map<string, { codigo: string; nombre_completo: string }[]>();
+  for (const c of couriers) {
+    const clave = claveNombre(c.nombre_completo);
+    grupos.set(clave, [...(grupos.get(clave) ?? []), c]);
+  }
+  return Array.from(grupos.values()).flatMap((grupo) => {
+    const orden = [...grupo].sort((a, b) => a.codigo.localeCompare(b.codigo));
+    const individuales = orden.map((c) => ({
+      valor: c.codigo, etiqueta: `${c.nombre_completo} (${c.codigo})`, codMensajero: c.codigo, unificar: false,
+    }));
+    if (orden.length === 1) return individuales;
+    return [{
+      valor: `grupo:${orden[0].codigo}`,
+      etiqueta: `${orden[0].nombre_completo} — unificada (${orden.map((c) => c.codigo).join(", ")})`,
+      codMensajero: orden[0].codigo,
+      unificar: true,
+    }, ...individuales];
+  });
+}
 
 type Tab = "planillas" | "prefacturas" | "cxp";
 
@@ -150,7 +188,7 @@ export function PagosCiudadesPage() {
 // ── Tab: Seleccionar Planillas ────────────────────────────────────────────────
 
 function PlanillasTab({ qc, onCreated }: { qc: ReturnType<typeof useQueryClient>; onCreated: () => void }) {
-  const [codMensajero, setCodMensajero] = useState("");
+  const [opcion, setOpcion] = useState("");
   const [desde, setDesde] = useState(PRIMER_DIA);
   const [hasta, setHasta] = useState(HOY_STR);
   const [seleccionadas, setSeleccionadas] = useState<Set<string>>(new Set());
@@ -163,9 +201,14 @@ function PlanillasTab({ qc, onCreated }: { qc: ReturnType<typeof useQueryClient>
     ),
   });
 
+  const opciones = opcionesCourier(couriers);
+  const elegida = opciones.find((o) => o.valor === opcion);
+  const codMensajero = elegida?.codMensajero ?? "";
+  const unificar = elegida?.unificar ?? false;
+
   const { data: planillas = [], isLoading, refetch } = useQuery({
-    queryKey: ["pc-planillas", codMensajero, desde, hasta],
-    queryFn: () => pagosApi.planillas({ cod_mensajero: codMensajero, desde, hasta }).then((r) => r.data),
+    queryKey: ["pc-planillas", codMensajero, unificar, desde, hasta],
+    queryFn: () => pagosApi.planillas({ cod_mensajero: codMensajero, unificar, desde, hasta }).then((r) => r.data),
     enabled: !!codMensajero,
   });
 
@@ -197,16 +240,26 @@ function PlanillasTab({ qc, onCreated }: { qc: ReturnType<typeof useQueryClient>
   const totalNacional = filas.reduce((s, p) => s + p.cantidad_nacional, 0);
   const totalValor = filas.reduce((s, p) => s + p.valor_total, 0);
   const totalPendientes = filas.reduce((s, p) => s + p.pendientes, 0);
-  const conPendientes = filas.filter((p) => p.pendientes > 0).map((p) => ({ planilla: p.planilla, pendientes: p.pendientes }));
+  // Una planilla puede tener una fila por sucursal: se avisa una sola vez, con la suma
+  const conPendientes = Array.from(seleccionadas)
+    .map((planilla) => ({
+      planilla,
+      pendientes: filas.filter((p) => p.planilla === planilla).reduce((s, p) => s + p.pendientes, 0),
+    }))
+    .filter((p) => p.pendientes > 0);
+  const columnas = [
+    "", "Planilla", ...(unificar ? ["Sucursal"] : []), "Fecha", "Local", "Nacional", "Total envíos",
+    "P. local prom.", "P. nac. prom.", "Valor total", "Pendientes", "Estado",
+  ];
 
   return (
     <div>
       <div className="flex items-center gap-3 mb-4">
-        <select value={codMensajero} onChange={(e) => { setCodMensajero(e.target.value); setSeleccionadas(new Set()); }}
-          className="border border-gray-300 rounded-lg px-3 py-1.5 text-sm w-64">
+        <select value={opcion} onChange={(e) => { setOpcion(e.target.value); setSeleccionadas(new Set()); }}
+          className="border border-gray-300 rounded-lg px-3 py-1.5 text-sm w-80">
           <option value="">Seleccione un courier...</option>
-          {couriers.map((c) => (
-            <option key={c.id} value={c.codigo}>{c.nombre_completo} ({c.codigo})</option>
+          {opciones.map((o) => (
+            <option key={o.valor} value={o.valor}>{o.etiqueta}</option>
           ))}
         </select>
         <label className="text-xs text-gray-500">Desde</label>
@@ -229,23 +282,25 @@ function PlanillasTab({ qc, onCreated }: { qc: ReturnType<typeof useQueryClient>
             <table className="w-full text-sm">
               <thead className="bg-gray-50 border-b border-gray-200">
                 <tr>
-                  {["", "Planilla", "Fecha", "Local", "Nacional", "P. local prom.", "P. nac. prom.", "Valor total", "Pendientes", "Estado"].map((h) => (
+                  {columnas.map((h) => (
                     <th key={h} className="text-left px-4 py-3 font-medium text-gray-600 text-xs uppercase tracking-wide">{h}</th>
                   ))}
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
                 {planillas.map((p) => (
-                  <tr key={p.planilla} className={`hover:bg-gray-50 ${p.ya_incluida ? "opacity-50" : ""}`}>
+                  <tr key={`${p.planilla}-${p.cod_mensajero}`} className={`hover:bg-gray-50 ${p.ya_incluida ? "opacity-50" : ""}`}>
                     <td className="px-4 py-3">
                       <input type="checkbox" disabled={p.ya_incluida}
                         checked={seleccionadas.has(p.planilla)}
                         onChange={() => toggle(p.planilla)} />
                     </td>
                     <td className="px-4 py-3 font-mono text-xs text-gray-700">{p.planilla}</td>
+                    {unificar && <td className="px-4 py-3 text-gray-600 text-xs">{p.cod_mensajero}</td>}
                     <td className="px-4 py-3 text-gray-600 text-xs">{p.fecha_escaner ?? "—"}</td>
                     <td className="px-4 py-3 text-gray-600">{p.cantidad_local}</td>
                     <td className="px-4 py-3 text-gray-600">{p.cantidad_nacional}</td>
+                    <td className="px-4 py-3 font-semibold text-gray-900">{p.cantidad_local + p.cantidad_nacional}</td>
                     <td className="px-4 py-3 text-gray-600"><CurrencyCell value={p.precio_local_promedio} /></td>
                     <td className="px-4 py-3 text-gray-600"><CurrencyCell value={p.precio_nac_promedio} /></td>
                     <td className="px-4 py-3 font-semibold text-gray-900"><CurrencyCell value={p.valor_total} /></td>
@@ -269,7 +324,8 @@ function PlanillasTab({ qc, onCreated }: { qc: ReturnType<typeof useQueryClient>
           <div className="flex items-center justify-between mt-4 bg-white rounded-xl border border-gray-200 px-4 py-3">
             <div className="text-sm text-gray-600">
               {seleccionadas.size} planilla(s) seleccionada(s) · Local: {totalLocal} · Nacional: {totalNacional}
-              {" · "}Total: <span className="font-semibold text-gray-900">${fmt.format(totalValor)}</span>
+              {" · "}Total envíos: <span className="font-semibold text-gray-900">{totalLocal + totalNacional}</span>
+              {" · "}Valor total: <span className="font-semibold text-gray-900">${fmt.format(totalValor)}</span>
               {" · "}Pendientes:{" "}
               <span className={totalPendientes > 0 ? "font-semibold text-amber-700" : "text-gray-900"}>{totalPendientes}</span>
             </div>
@@ -286,7 +342,7 @@ function PlanillasTab({ qc, onCreated }: { qc: ReturnType<typeof useQueryClient>
 
       {showConfirm && (
         <ConfirmarPrefacturaModal
-          codMensajero={codMensajero}
+          courier={elegida?.etiqueta ?? codMensajero}
           desde={desde}
           hasta={hasta}
           planillas={Array.from(seleccionadas)}
@@ -297,6 +353,7 @@ function PlanillasTab({ qc, onCreated }: { qc: ReturnType<typeof useQueryClient>
           onClose={() => setShowConfirm(false)}
           onConfirm={(notas, montoAjustado, notasAjuste) => crear.mutate({
             cod_mensajero: codMensajero,
+            unificar,
             periodo_desde: desde,
             periodo_hasta: hasta,
             planillas: Array.from(seleccionadas),
@@ -311,9 +368,9 @@ function PlanillasTab({ qc, onCreated }: { qc: ReturnType<typeof useQueryClient>
 }
 
 function ConfirmarPrefacturaModal({
-  codMensajero, planillas, conPendientes, totalValor, saving, error, onClose, onConfirm,
+  courier, planillas, conPendientes, totalValor, saving, error, onClose, onConfirm,
 }: {
-  codMensajero: string; desde: string; hasta: string; planillas: string[];
+  courier: string; desde: string; hasta: string; planillas: string[];
   conPendientes: { planilla: string; pendientes: number }[]; totalValor: number;
   saving: boolean; error: string | null; onClose: () => void;
   onConfirm: (notas: string, montoAjustado: number | null, notasAjuste: string | null) => void;
@@ -339,7 +396,7 @@ function ConfirmarPrefacturaModal({
           <div>
             <h2 className="text-base font-semibold">Generar prefactura</h2>
             <p className="text-xs text-gray-500 mt-0.5">
-              Courier {codMensajero} · {planillas.length} planilla(s) · Calculado: ${fmt.format(totalValor)}
+              {courier} · {planillas.length} planilla(s) · Calculado: ${fmt.format(totalValor)}
             </p>
           </div>
           <button onClick={onClose} className="text-gray-400 hover:text-gray-600"><X size={16} /></button>
@@ -407,6 +464,7 @@ function PrefacturasTab({ qc }: { qc: ReturnType<typeof useQueryClient> }) {
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [facturando, setFacturando] = useState<PrefacturaCourier | null>(null);
   const [ajustando, setAjustando] = useState<PrefacturaCourier | null>(null);
+  const [marcadas, setMarcadas] = useState<Set<number>>(new Set());
 
   const { data: prefacturas = [], isLoading } = useQuery({
     queryKey: ["pc-prefacturas", estado],
@@ -423,6 +481,40 @@ function PrefacturasTab({ qc }: { qc: ReturnType<typeof useQueryClient> }) {
     onSuccess: () => qc.invalidateQueries({ queryKey: ["pc-prefacturas"] }),
   });
 
+  const unificar = useMutation({
+    mutationFn: (ids: number[]) => pagosApi.unificarPrefacturas(ids),
+    onSuccess: (r) => {
+      setMarcadas(new Set());
+      setExpandedId(r.data.id);
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: ["pc-prefacturas"] }),
+  });
+
+  // Solo borradores visibles: una marcada que se aprobó o se eliminó deja de contar
+  const aUnificar = prefacturas.filter((p) => p.estado === "borrador" && marcadas.has(p.id));
+  const nombreDe = (p: PrefacturaCourier) => claveNombre(p.mensajero_nombre ?? p.cod_mensajero);
+  const mismoCourier = new Set(aUnificar.map(nombreDe)).size <= 1;
+
+  function marcar(id: number) {
+    unificar.reset();
+    setMarcadas((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function handleUnificar() {
+    const total = aUnificar.reduce((s, p) => s + p.valor_a_pagar, 0);
+    const ids = aUnificar.map((p) => p.id).sort((a, b) => a - b);
+    const nombre = aUnificar[0].mensajero_nombre ?? aUnificar[0].cod_mensajero;
+    if (confirm(
+      `¿Unificar ${ids.length} prefacturas de ${nombre} (${ids.map((i) => `#${i}`).join(", ")}) por $${fmt.format(total)}?\n\n` +
+      `Queda solo la #${ids[0]} con todas las planillas. No se puede deshacer.`
+    )) unificar.mutate(ids);
+  }
+
   return (
     <div>
       <div className="flex items-center gap-3 mb-4">
@@ -433,6 +525,18 @@ function PrefacturasTab({ qc }: { qc: ReturnType<typeof useQueryClient> }) {
           <option value="aprobada">Aprobada</option>
           <option value="facturada">Facturada</option>
         </select>
+        <button
+          disabled={aUnificar.length < 2 || !mismoCourier || unificar.isPending}
+          onClick={handleUnificar}
+          title="Marca dos o más borradores del mismo courier para dejarlos en una sola prefactura"
+          className="flex items-center gap-2 border border-gray-300 text-gray-700 hover:bg-gray-50 px-3 py-1.5 rounded-lg text-sm font-medium disabled:opacity-50"
+        >
+          <Combine size={15} /> {unificar.isPending ? "Unificando..." : `Unificar seleccionadas${aUnificar.length ? ` (${aUnificar.length})` : ""}`}
+        </button>
+        {!mismoCourier && <span className="text-xs text-amber-700">Las prefacturas marcadas deben ser del mismo courier</span>}
+        {unificar.isError && (
+          <span className="text-xs text-red-600">{(unificar.error as any)?.response?.data?.detail ?? "Error al unificar"}</span>
+        )}
       </div>
 
       {isLoading ? (
@@ -444,23 +548,30 @@ function PrefacturasTab({ qc }: { qc: ReturnType<typeof useQueryClient> }) {
           <table className="w-full text-sm">
             <thead className="bg-gray-50 border-b border-gray-200">
               <tr>
-                {["", "Courier", "Generada", "Período", "Planillas", "Valor calculado", "Monto a pagar", "Estado", ""].map((h, i) => (
+                {["", "", "N°", "Courier", "Generada", "Período", "Planillas", "Valor calculado", "Monto a pagar", "Estado", ""].map((h, i) => (
                   <th key={i} className="text-left px-4 py-3 font-medium text-gray-600 text-xs uppercase tracking-wide">{h}</th>
                 ))}
               </tr>
             </thead>
             <tbody>
               {prefacturas.map((p) => (
-                <>
-                  <tr key={p.id} className={`border-b border-gray-100 hover:bg-gray-50 ${expandedId === p.id ? "bg-blue-50" : ""}`}>
+                <Fragment key={p.id}>
+                  <tr className={`border-b border-gray-100 hover:bg-gray-50 ${expandedId === p.id ? "bg-blue-50" : ""}`}>
+                    <td className="pl-4 py-3 w-6">
+                      {p.estado === "borrador" && (
+                        <input type="checkbox" checked={marcadas.has(p.id)} onChange={() => marcar(p.id)}
+                          aria-label={`Marcar prefactura ${p.id} para unificar`} />
+                      )}
+                    </td>
                     <td className="px-4 py-3 w-6">
                       <button onClick={() => setExpandedId(expandedId === p.id ? null : p.id)} className="text-gray-400 hover:text-gray-700">
                         {expandedId === p.id ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
                       </button>
                     </td>
+                    <td className="px-4 py-3 text-gray-600 text-xs">#{p.id}</td>
                     <td className="px-4 py-3">
                       <p className="font-medium text-gray-900">{p.mensajero_nombre ?? p.cod_mensajero}</p>
-                      <p className="text-xs text-gray-400">{p.cod_mensajero}</p>
+                      <p className="text-xs text-gray-400">{p.codigos.join(", ")}</p>
                     </td>
                     <td className="px-4 py-3 text-gray-600 text-xs">{p.fecha_generacion}</td>
                     <td className="px-4 py-3 text-gray-600 text-xs">{p.periodo_desde} — {p.periodo_hasta}</td>
@@ -502,12 +613,12 @@ function PrefacturasTab({ qc }: { qc: ReturnType<typeof useQueryClient> }) {
                     </td>
                   </tr>
                   {expandedId === p.id && (
-                    <tr key={`det-${p.id}`}>
-                      <td colSpan={9} className="bg-blue-50 px-6 py-4 border-b border-gray-200">
+                    <tr>
+                      <td colSpan={11} className="bg-blue-50 px-6 py-4 border-b border-gray-200">
                         <table className="w-full text-xs">
                           <thead>
                             <tr className="text-gray-500">
-                              {["Planilla", "Fecha", "Local", "Nacional", "P. local", "P. nac.", "Valor total"].map((h) => (
+                              {["Planilla", "Sucursal", "Fecha", "Local", "Nacional", "Total envíos", "P. local", "P. nac.", "Valor total"].map((h) => (
                                 <th key={h} className="text-left py-1 font-medium uppercase tracking-wide">{h}</th>
                               ))}
                             </tr>
@@ -516,9 +627,11 @@ function PrefacturasTab({ qc }: { qc: ReturnType<typeof useQueryClient> }) {
                             {p.planillas.map((pl) => (
                               <tr key={pl.id}>
                                 <td className="py-1 font-mono">{pl.planilla}</td>
+                                <td className="py-1">{pl.cod_mensajero ?? p.cod_mensajero}</td>
                                 <td className="py-1">{pl.fecha_escaner ?? "—"}</td>
                                 <td className="py-1">{pl.cantidad_local}</td>
                                 <td className="py-1">{pl.cantidad_nacional}</td>
+                                <td className="py-1 font-medium">{pl.cantidad_local + pl.cantidad_nacional}</td>
                                 <td className="py-1"><CurrencyCell value={pl.precio_local} /></td>
                                 <td className="py-1"><CurrencyCell value={pl.precio_nac} /></td>
                                 <td className="py-1 font-medium"><CurrencyCell value={pl.valor_total} /></td>
@@ -529,7 +642,7 @@ function PrefacturasTab({ qc }: { qc: ReturnType<typeof useQueryClient> }) {
                       </td>
                     </tr>
                   )}
-                </>
+                </Fragment>
               ))}
             </tbody>
           </table>
@@ -785,6 +898,7 @@ function CxpTab({ qc }: { qc: ReturnType<typeof useQueryClient> }) {
                   <td className="px-4 py-3 font-mono text-xs text-gray-700">{c.numero_factura}</td>
                   <td className="px-4 py-3">
                     <p className="font-medium text-gray-900">{c.mensajero_nombre ?? c.cod_mensajero}</p>
+                    <p className="text-xs text-gray-400">{c.codigos.join(", ")}</p>
                   </td>
                   <td className="px-4 py-3 text-gray-600 text-xs">{c.fecha_emision ?? "—"}</td>
                   <td className="px-4 py-3 text-gray-600 text-xs">{c.fecha_vencimiento}</td>

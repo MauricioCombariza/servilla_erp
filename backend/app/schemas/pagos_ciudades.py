@@ -22,6 +22,8 @@ class PlanillaCalculada(BaseModel):
 
 class PrefacturaCourierCreate(BaseModel):
     cod_mensajero: str
+    # True: incluye todos los códigos del mismo courier (p.ej. Domina 1001, 1003 y 1010)
+    unificar: bool = False
     periodo_desde: date
     periodo_hasta: date
     planillas: list[str]
@@ -30,10 +32,15 @@ class PrefacturaCourierCreate(BaseModel):
     notas_ajuste: str | None = None
 
 
+class UnificarPrefacturasRequest(BaseModel):
+    ids: list[int]
+
+
 class PrefacturaPlanillaRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
     planilla: str
+    cod_mensajero: str | None = None
     fecha_escaner: date | None
     cantidad_local: int
     cantidad_nacional: int
@@ -48,6 +55,8 @@ class PrefacturaCourierRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
     cod_mensajero: str
+    # Sucursales incluidas; más de una si la prefactura es unificada
+    codigos: list[str] = []
     mensajero_nombre: str | None = None
     fecha_generacion: date
     periodo_desde: date | None
@@ -85,6 +94,8 @@ class FacturaCourierCxpRead(BaseModel):
     id: int
     prefactura_id: int
     cod_mensajero: str
+    # Sucursales incluidas; más de una si la prefactura es unificada
+    codigos: list[str] = []
     mensajero_nombre: str | None = None
     numero_factura: str
     fecha_emision: date | None

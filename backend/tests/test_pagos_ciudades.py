@@ -335,3 +335,149 @@ async def test_eliminar_prefactura_en_borrador_ok(client, auth_headers, pc_data)
 
     r2 = await client.delete(f"/api/pagos-ciudades/prefacturas/{new_id}", headers=auth_headers)
     assert r2.status_code == 204
+
+
+# ── Courier con varias sucursales (mismo nombre, varios códigos) ──────────────
+
+RANGO = {"desde": "2026-06-01", "hasta": "2026-06-30"}
+PERIODO = {"periodo_desde": "2026-06-01", "periodo_hasta": "2026-06-30"}
+BASE = "/api/pagos-ciudades"
+
+
+@pytest.fixture
+async def sucursales():
+    """PC11 y PC12 son el mismo courier; PC13 es otro. TEST-PU-X tiene guías de PC11 y de PC12."""
+    from app.database import AsyncSessionLocal
+    from sqlalchemy import text
+
+    async def _cleanup(db):
+        await db.execute(text("DELETE FROM facturas_courier_cxp WHERE cod_mensajero LIKE 'PC1_'"))
+        await db.execute(text("DELETE FROM prefacturas_courier WHERE cod_mensajero LIKE 'PC1_'"))
+        await db.execute(text("DELETE FROM seriales_gestion WHERE planilla LIKE 'TEST-PU-%'"))
+        await db.execute(text("DELETE FROM operacion.guias WHERE serial = 'PU-3'"))
+        await db.execute(text("DELETE FROM personal WHERE codigo LIKE 'PC1_'"))
+        await db.commit()
+
+    async with AsyncSessionLocal() as db:
+        await _cleanup(db)
+        for cod, nombre in (("PC11", "Sucursales Test"), ("PC12", "sucursales test "), ("PC13", "Otro Courier Test")):
+            await db.execute(
+                text("""INSERT INTO personal (codigo, nombre_completo, identificacion, tipo_personal, activo)
+                        VALUES (:c, :n, :i, 'courier_externo', TRUE)"""),
+                {"c": cod, "n": nombre, "i": f"{cod}TEST"},
+            )
+        for serial, planilla, cod, ambito, precio in (
+            ("PU-1", "TEST-PU-A", "PC11", "bogota", 500),
+            ("PU-2", "TEST-PU-X", "PC11", "nacional", 800),
+            ("PU-3", "TEST-PU-X", "PC12", "nacional", 900),
+            ("PU-4", "TEST-PU-B", "PC12", "nacional", 900),
+            ("PU-5", "TEST-PU-C", "PC13", "nacional", 700),
+        ):
+            await db.execute(
+                text("""INSERT INTO seriales_gestion
+                            (serial, planilla, f_esc, cod_men, mensajero_id, tipo_gestion, tipo_envio, ambito,
+                             estado, precio_mensajero, precio_cliente, origen)
+                        SELECT :s, :p, '2026-06-10', codigo, id, 'Entrega', 'sobre', :a, 'pendiente', :v, 0, 'manual'
+                          FROM personal WHERE codigo = :c"""),
+                {"s": serial, "p": planilla, "c": cod, "a": ambito, "v": precio},
+            )
+        await db.execute(text("""
+            INSERT INTO operacion.guias (serial, tabla_legacy, recno_legacy, hash_legacy, orden, retorno, ret_esc)
+            VALUES ('PU-3', 'guia9901', 990011, 0, '123000', '', 'i')"""))
+        await db.commit()
+    yield
+    async with AsyncSessionLocal() as db:
+        await _cleanup(db)
+
+
+async def _crear(client, headers, cod, planillas, **extra):
+    r = await client.post(f"{BASE}/prefacturas", headers=headers,
+                          json={"cod_mensajero": cod, "planillas": planillas, **PERIODO, **extra})
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+@pytest.mark.asyncio
+async def test_planillas_por_sucursal_y_unificadas(client, auth_headers, sucursales):
+    async def listar(**extra):
+        r = await client.get(f"{BASE}/planillas", headers=auth_headers,
+                             params={"cod_mensajero": "PC12", **RANGO, **extra})
+        assert r.status_code == 200, r.text
+        return {(p["planilla"], p["cod_mensajero"]): p for p in r.json()}
+
+    assert set(await listar()) == {("TEST-PU-X", "PC12"), ("TEST-PU-B", "PC12")}
+
+    filas = await listar(unificar=True)
+    assert set(filas) == {("TEST-PU-A", "PC11"), ("TEST-PU-X", "PC11"), ("TEST-PU-X", "PC12"), ("TEST-PU-B", "PC12")}
+    # La guía abierta es de PC12: no se le carga a la otra sucursal de la misma planilla
+    assert filas[("TEST-PU-X", "PC12")]["pendientes"] == 1
+    assert filas[("TEST-PU-X", "PC11")]["pendientes"] == 0
+
+
+@pytest.mark.asyncio
+async def test_prefactura_unificada_una_sola_factura(client, auth_headers, sucursales):
+    pf = await _crear(client, auth_headers, "PC12", ["TEST-PU-A", "TEST-PU-X", "TEST-PU-B"], unificar=True)
+    assert pf["cod_mensajero"] == "PC11"
+    assert pf["codigos"] == ["PC11", "PC12"]
+    assert pf["cantidad_planillas"] == 3  # TEST-PU-X tiene dos líneas pero es una planilla
+    assert (pf["cantidad_local"], pf["cantidad_nacional"], pf["valor_total"]) == (1, 3, 3100.0)
+    assert {(p["planilla"], p["cod_mensajero"], p["valor_total"]) for p in pf["planillas"]} == {
+        ("TEST-PU-A", "PC11", 500.0), ("TEST-PU-X", "PC11", 800.0),
+        ("TEST-PU-X", "PC12", 900.0), ("TEST-PU-B", "PC12", 900.0),
+    }
+
+    assert (await client.post(f"{BASE}/prefacturas/{pf['id']}/aprobar", headers=auth_headers)).status_code == 200
+    r = await client.post(
+        f"{BASE}/prefacturas/{pf['id']}/registrar-factura", headers=auth_headers,
+        json={"numero_factura": "FAC-PU-1", "fecha_vencimiento": "2099-01-01", "valor_total": 3100.0},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["codigos"] == ["PC11", "PC12"]
+
+    # Se encuentra buscando por cualquiera de sus sucursales
+    for cod in ("PC11", "PC12"):
+        for ruta in ("prefacturas", "cxp"):
+            r = await client.get(f"{BASE}/{ruta}", params={"cod_mensajero": cod}, headers=auth_headers)
+            assert len(r.json()) == 1, (cod, ruta)
+
+
+@pytest.mark.asyncio
+async def test_unificar_borradores(client, auth_headers, sucursales):
+    a = await _crear(client, auth_headers, "PC12", ["TEST-PU-B"], notas="nota b", valor_ajustado=850.0,
+                     notas_ajuste="descuento", periodo_desde="2026-05-01")
+    b = await _crear(client, auth_headers, "PC11", ["TEST-PU-A", "TEST-PU-X"], notas="nota a")
+
+    r = await client.post(f"{BASE}/prefacturas/unificar", json={"ids": [b["id"], a["id"]]}, headers=auth_headers)
+    assert r.status_code == 200, r.text
+    pf = r.json()
+    assert pf["id"] == a["id"]
+    assert pf["cod_mensajero"] == "PC11"
+    assert pf["codigos"] == ["PC11", "PC12"]
+    assert (pf["periodo_desde"], pf["periodo_hasta"]) == ("2026-05-01", "2026-06-30")
+    assert (pf["cantidad_planillas"], pf["cantidad_local"], pf["cantidad_nacional"]) == (3, 1, 2)
+    assert (pf["valor_local"], pf["valor_nacional"], pf["valor_total"]) == (500.0, 1700.0, 2200.0)
+    assert pf["valor_a_pagar"] == 850.0 + 1300.0
+    assert pf["notas"] == "nota b\nnota a"
+    assert {(p["planilla"], p["cod_mensajero"]) for p in pf["planillas"]} == {
+        ("TEST-PU-B", "PC12"), ("TEST-PU-A", "PC11"), ("TEST-PU-X", "PC11"),
+    }
+
+    r = await client.get(f"{BASE}/prefacturas", params={"cod_mensajero": "PC11"}, headers=auth_headers)
+    assert [p["id"] for p in r.json()] == [a["id"]]
+
+
+@pytest.mark.asyncio
+async def test_unificar_rechaza_lo_que_no_corresponde(client, auth_headers, sucursales):
+    a = await _crear(client, auth_headers, "PC11", ["TEST-PU-A"])
+    b = await _crear(client, auth_headers, "PC12", ["TEST-PU-B"])
+    otro = await _crear(client, auth_headers, "PC13", ["TEST-PU-C"])
+
+    async def unificar(*ids):
+        r = await client.post(f"{BASE}/prefacturas/unificar", json={"ids": list(ids)}, headers=auth_headers)
+        return r.status_code
+
+    assert await unificar(a["id"], a["id"]) == 400
+    assert await unificar(a["id"], otro["id"]) == 400
+    assert await unificar(a["id"], 999999999) == 404
+    await client.post(f"{BASE}/prefacturas/{b['id']}/aprobar", headers=auth_headers)
+    assert await unificar(a["id"], b["id"]) == 400
