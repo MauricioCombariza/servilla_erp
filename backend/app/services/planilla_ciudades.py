@@ -13,6 +13,8 @@ Diferencias:
   en el nombre del archivo. No cambia nada en el SCO, y la lista del día sigue saliendo por f_lleva;
 - las guías salen de operacion.guias por `planilla`, no de lote_apl: scripts/comparar_planillas_ciudades.py
   compara las dos. No se filtra por retorno, para que un reenvío tardío también salga completo;
+- las que escribe el ERP salen de operacion.ciudad_envios (directo). Sus guías están completas desde el
+  principio: el total es el de hoy, por si alguna pasó después a otra planilla;
 - todos los courier reciben el mismo Excel: el formato Cadena (1017 a 1020) y el sector propio del 1006
   ya no se usan (usuario, 2026-12-29);
 - el Excel no lleva identificación (identdes) ni teléfono (teled1): el usuario pidió no enviarlos
@@ -98,6 +100,15 @@ _PLANILLAS = """
      WHERE NOT p._borrado AND btrim(p.orden) <> ''
        AND left(btrim(p.planilla), 2) BETWEEN '33' AND '39' AND {donde}
      GROUP BY 1, 2
+    UNION ALL
+    SELECT * FROM (
+        SELECT e.planilla, (e.creado_en AT TIME ZONE 'America/Bogota')::date AS f_lleva, e.cod_men,
+               coalesce(g.ordenes, '{{}}') AS ordenes, g.n AS guias_sco, '{{}}'::jsonb AS servicios
+          FROM operacion.ciudad_envios e
+          CROSS JOIN LATERAL (SELECT array_agg(DISTINCT btrim(orden)) AS ordenes, count(*)::int AS n
+                                FROM operacion.guias WHERE upper(trim(planilla)) = e.planilla) g
+         WHERE e.directo AND e.anulado_en IS NULL) p
+     WHERE {donde}
 """
 _DEL_DIA = text(_PLANILLAS.format(donde="p.f_lleva = :fecha") + " ORDER BY 1")
 # La más reciente, si el número se hubiera repetido

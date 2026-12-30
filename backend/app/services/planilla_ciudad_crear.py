@@ -54,6 +54,7 @@ class EnvioCiudad(BaseModel):
     sobres: int                  # lo que vio el ERP: FIS + Lote AJ
     creado_en: str
     estado: str                  # los mismos de la planilla-lleva
+    directo: bool = False        # la escribió el ERP, sin pasar por el SCO
     planilla: str | None = None
     sobres_fis: int | None = None
     sobres_aj: int | None = None
@@ -75,7 +76,7 @@ _FIS = text("""
 # de la planilla (Sacar_Fis). Un RECHAZADO no escribió nada.
 _TOMADAS = text("""
     SELECT f.fis, e.id FROM operacion.ciudad_envio_fis f
-      JOIN operacion.ciudad_envios e ON e.id = f.envio_id AND e.anulado_en IS NULL
+      JOIN operacion.ciudad_envios e ON e.id = f.envio_id AND e.anulado_en IS NULL AND NOT e.directo
       LEFT JOIN puente.ciudad_resultado r ON r.id = e.id
      WHERE f.fis = ANY(:f)
        AND (r.id IS NULL OR (r.linea NOT LIKE 'RECHAZ%' AND r.leido_en > now() - interval '1 hour'))
@@ -192,15 +193,24 @@ async def listar(conn: AsyncConnection, envio_id: int | None = None) -> list[Env
     out = []
     for f in await conn.execute(_ENVIOS, {"id": envio_id}):
         if f.anulado_en is not None:
-            res = {"estado": "anulado"}
+            res = {"estado": "anulado", "planilla": f.planilla}
+        elif f.directo:
+            res = {"estado": "aplicado", "planilla": f.planilla, "sobres_fis": f.sobres_fis, "sobres_aj": f.ajustes,
+                   "omitidas": f.omitidas,
+                   "mensaje": f"Sectores que ya no tenían guías: {f.omitidas}" if f.omitidas else "Planilla creada"}
         elif f.linea is not None:
             res = leer_resultado(f.linea)
         else:
             res = {"estado": "en_sco" if f.entregado_en is not None else "en_cola"}
         out.append(EnvioCiudad(
             id=f.id, cod_men=f.cod_men, courier=f.courier, transporta=f.transporta, num_guia=f.num_guia,
-            lote_aj=f.lote_aj, fis=f.fis, sobres=f.sob + f.sobres_aj, creado_en=f.creado_en.isoformat(), **res))
+            lote_aj=f.lote_aj, fis=f.fis, sobres=f.sob + f.sobres_aj, creado_en=f.creado_en.isoformat(), directo=f.directo,
+            **res))
     return out
+
+
+async def es_directo(conn: AsyncConnection, envio_id: int) -> bool:
+    return bool(await conn.scalar(text("SELECT directo FROM operacion.ciudad_envios WHERE id = :i"), {"i": envio_id}))
 
 
 async def anular(conn: AsyncConnection, envio_id: int) -> bool:

@@ -2,7 +2,7 @@ import logging
 import smtplib
 from contextlib import contextmanager
 from datetime import date
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response, status
 from pydantic import BaseModel, Field, StringConstraints, field_validator
@@ -36,7 +36,14 @@ from app.schemas.gestiones import (
     SerialGestionRead,
     SerialGestionUpdate,
 )
-from app.services import cifrado_s6, planilla_ciudad_crear, planilla_ciudad_ordenes, planilla_ciudades
+from app.services import (
+    cajonera,
+    cifrado_s6,
+    planilla_ciudad_crear,
+    planilla_ciudad_directa,
+    planilla_ciudad_ordenes,
+    planilla_ciudades,
+)
 from app.services.correo_envio import CorreoNoConfigurado
 from app.services.escritura_guias import EscrituraApagada
 from app.services.excel_utils import XLSX_MEDIA_TYPE
@@ -290,7 +297,9 @@ def _errores_ciudad():
     except planilla_ciudad_crear.NoSePuede as e:
         raise HTTPException(status_code=422, detail=str(e))
     except EnvioVacio:
-        raise HTTPException(status_code=422, detail="No hay FIS ni sobres del Lote AJ para planillar")
+        raise HTTPException(status_code=422, detail="No hay guías para planillar: ya salieron o alguien las movió")
+    except (EscrituraApagada, SinContador, SerieAgotada) as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except EnvioYaEnSco:
         raise HTTPException(status_code=409, detail="La planilla ya está en el SCO: la aplica el SCO")
     except ProgrammingError as e:
@@ -324,29 +333,34 @@ class PorOrdenRequest(BaseModel):
     cod_men: str = Field(pattern=r"^[0-9A-Za-z]{1,4}$")
     ordenes: list[Annotated[str, StringConstraints(pattern=r"^[1-9][0-9]{0,5}$")]] = Field(
         min_length=1, max_length=50)
+    directa: bool = False   # en el piloto se pide; desde el corte, todas
 
 
 @router.post("/planillas/ciudades/por-orden", response_model=planilla_ciudad_ordenes.PorOrden)
 async def post_fis_por_orden(body: PorOrdenRequest, db: AsyncSession = Depends(get_db), _=_ciudades):
     """Las FIS de esas órdenes que van a las ciudades del courier. Solo consulta."""
     with _errores_ciudad():
-        return await planilla_ciudad_ordenes.por_orden(await db.connection(), body.cod_men, body.ordenes)
+        return await planilla_ciudad_ordenes.por_orden(
+            await db.connection(), body.cod_men, body.ordenes, es_directa(body.directa))
 
 
 class EnviosCiudad(BaseModel):
     encendido: bool
+    directa: Literal["no", "piloto", "si"]   # ESCRITURA_DIRECTA
     envios: list[planilla_ciudad_crear.EnvioCiudad]
 
 
 @router.get("/planillas/ciudades/envios", response_model=EnviosCiudad)
 async def get_envios_ciudad(db: AsyncSession = Depends(get_db), _=_ciudades):
-    return EnviosCiudad(encendido=settings.planilla_ciudad_crear,
+    return EnviosCiudad(encendido=settings.planilla_ciudad_crear, directa=settings.escritura_directa,
                         envios=await planilla_ciudad_crear.listar(await db.connection()))
 
 
 @router.post("/planillas/ciudades/envios", response_model=planilla_ciudad_crear.EnvioCiudad, status_code=201)
 async def post_envio_ciudad(body: EnvioCiudadRequest, db: AsyncSession = Depends(get_db), user=_ciudades):
     """Deja la planilla en el puente; plan_ciu.prg la aplica en el SCO y le pone el número."""
+    if settings.escritura_directa == "si":
+        raise HTTPException(status_code=409, detail="Las planillas de ciudades ya se crean directo en el ERP: recarga la página")
     if not settings.planilla_ciudad_crear:
         raise HTTPException(status_code=503, detail="La creación de planillas de ciudades está apagada")
     with _errores_ciudad():
@@ -357,10 +371,66 @@ async def post_envio_ciudad(body: EnvioCiudadRequest, db: AsyncSession = Depends
     return envio
 
 
-@router.post("/planillas/ciudades/envios/{envio_id}/anular", status_code=204)
-async def post_anular_envio_ciudad(envio_id: int, db: AsyncSession = Depends(get_db), _=_ciudades):
+class SectorDeOrden(cajonera.Grupo):
+    orden: str = Field(pattern=r"^[1-9][0-9]{0,5}$")
+    cod_sec: str = Field(max_length=20)
+
+
+class PlanillaCiudadDirecta(BaseModel):
+    cod_men: str = Field(pattern=r"^[0-9A-Za-z]{1,4}$")
+    transporta: str = Field(pattern=rf"^[ -~]{{1,{planilla_ciudad_crear.ANCHO_TRANSPORTA}}}$")
+    num_guia: str = Field(pattern=rf"^[ -~]{{1,{planilla_ciudad_crear.ANCHO_GUIA}}}$")
+    sectores: list[SectorDeOrden] = Field([], max_length=planilla_ciudad_crear.MAX_FIS)
+    ajustes: list[Annotated[str, StringConstraints(max_length=40)]] = Field([], max_length=3000)
+
+    @field_validator("cod_men", "transporta", "num_guia", mode="before")
+    @classmethod
+    def _limpio(cls, v):
+        return v.strip().upper() if isinstance(v, str) else v
+
+
+@router.get("/planillas/ciudades/sector/{codigo}", response_model=planilla_ciudad_crear.Fis)
+async def get_sector_ciudad(codigo: str = Path(max_length=40), db: AsyncSession = Depends(get_db), _=_ciudades):
+    """El sector de una FIS o de cualquiera de sus guías, para una planilla directa."""
     with _errores_ciudad():
-        anulado = await planilla_ciudad_crear.anular(await db.connection(), envio_id)
+        return await planilla_ciudad_directa.leer_sector(await db.connection(), codigo)
+
+
+@router.get("/planillas/ciudades/ajuste/{codigo}", response_model=planilla_ciudad_directa.Ajuste)
+async def get_ajuste_ciudad(codigo: str = Path(max_length=40), db: AsyncSession = Depends(get_db), _=_ciudades):
+    """Una guía suelta, para una planilla directa."""
+    with _errores_ciudad():
+        return await planilla_ciudad_directa.leer_ajuste(await db.connection(), codigo)
+
+
+@router.post("/planillas/ciudades/directas", response_model=planilla_ciudad_crear.EnvioCiudad, status_code=201)
+async def post_planilla_ciudad_directa(
+    body: PlanillaCiudadDirecta, db: AsyncSession = Depends(get_db), user=_ciudades,
+):
+    """La planilla escrita por el ERP: queda aplicada y con su número."""
+    with _errores_ciudad():
+        envio, seriales = await planilla_ciudad_directa.crear(
+            await db.connection(), body.cod_men, body.transporta, body.num_guia, body.sectores, body.ajustes,
+            user.get("id"))
+    await db.commit()
+    await despues_de_escribir(seriales)
+    return envio
+
+
+@router.post("/planillas/ciudades/envios/{envio_id}/anular", status_code=204)
+async def post_anular_envio_ciudad(envio_id: int, db: AsyncSession = Depends(get_db), user=_ciudades):
+    conn = await db.connection()
+    if await planilla_ciudad_crear.es_directo(conn, envio_id):
+        try:
+            seriales = await planilla_ciudad_directa.deshacer(conn, envio_id, usuario_id=user.get("id"))
+        except (planilla_ciudad_crear.NoSePuede, EscrituraApagada) as e:
+            await db.rollback()
+            raise HTTPException(status_code=409, detail=str(e))
+        await db.commit()
+        await despues_de_escribir(seriales)
+        return
+    with _errores_ciudad():
+        anulado = await planilla_ciudad_crear.anular(conn, envio_id)
     if not anulado:
         raise HTTPException(status_code=404, detail="Envío no encontrado o ya anulado")
     await db.commit()

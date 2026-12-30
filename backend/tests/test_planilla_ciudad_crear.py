@@ -154,7 +154,8 @@ async def test_apagado_y_sin_replica(client, headers, monkeypatch):
     assert (await client.get(f"{URL}/fis/1", headers=headers)).status_code == 503
     monkeypatch.setattr(settings, "planilla_ciudad_crear", False)
     assert (await client.post(f"{URL}/envios", headers=headers, json=CUERPO)).status_code == 503
-    assert (await client.get(f"{URL}/envios", headers=headers)).json() == {"encendido": False, "envios": []}
+    assert (await client.get(f"{URL}/envios", headers=headers)).json() == {
+        "encendido": False, "directa": "no", "envios": []}
 
 
 def test_leer_resultado():

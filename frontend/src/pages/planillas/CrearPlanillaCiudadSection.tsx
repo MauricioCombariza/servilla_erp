@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { PackagePlus } from "lucide-react";
-import { gestionesApi, type FisCiudad, type FisOrden } from "@/api/gestiones";
+import { gestionesApi, type AjusteCiudad, type FisCiudad, type FisOrden } from "@/api/gestiones";
 import { personalApi } from "@/api/personal";
 import { useAuthStore } from "@/store/authStore";
 import { EN_CURSO, ESTADO } from "./PlanillaLlevaSection";
@@ -16,9 +16,13 @@ const CAMPO = "border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 
 /** Una FIS de la lista: encontrada por la orden, o leída con la pistola (sin ciudades). */
 type Fila = FisCiudad & Partial<FisOrden>;
 
+/** Las directas no tienen FIS: se identifican por la orden y el sector. */
+const clave = (f: FisCiudad) => f.fis || `${f.orden}|${f.cod_sec}`;
+
 /**
  * Menú `plan` → 1 → Lotes del SCO: crea la planilla de ciudades de un courier. Con las órdenes trae las FIS
  * que van a las ciudades que lleva ese courier; la pistola queda para agregar una suelta.
+ * Con ESCRITURA_DIRECTA la escribe el ERP: en vez de FIS y Lote AJ, sectores de una orden y guías sueltas.
  */
 export function CrearPlanillaCiudadSection() {
   const { role, pageKeys } = useAuthStore();
@@ -33,6 +37,10 @@ export function CrearPlanillaCiudadSection() {
   const [quitadas, setQuitadas] = useState<Set<string>>(new Set());
   const [ordenes, setOrdenes] = useState("");
   const [errorFis, setErrorFis] = useState("");
+  const [pedirDirecta, setPedirDirecta] = useState(false);
+  const [suelta, setSuelta] = useState("");
+  const [ajustes, setAjustes] = useState<AjusteCiudad[]>([]);
+  const [errorAjuste, setErrorAjuste] = useState("");
   // La pistola lee más rápido que la red: las lecturas se consultan en orden, una por una
   const cola = useRef<Promise<void>>(Promise.resolve());
   const leidas = useRef<Set<string>>(new Set());
@@ -44,11 +52,15 @@ export function CrearPlanillaCiudadSection() {
     enabled: puede,
     refetchInterval: (q) => (q.state.data?.envios.some((e) => EN_CURSO.includes(e.estado)) ? 10_000 : 60_000),
   });
-  const encendido = envios.data?.encendido ?? false;
+  const modo = envios.data?.directa ?? "no";
+  const puente = (envios.data?.encendido ?? false) && modo !== "si";
+  const encendido = puente || modo !== "no";
+  // Sin el puente encendido, en el piloto solo quedan las directas
+  const directa = modo === "si" || (modo === "piloto" && (pedirDirecta || !puente));
   const aplicador = useQuery({
     queryKey: ["lleva-aplicador"],
     queryFn: () => gestionesApi.aplicadorLleva().then((r) => r.data),
-    enabled: puede && encendido,
+    enabled: puede && encendido && !directa,
     refetchInterval: 30_000,
   });
   const personal = useQuery({
@@ -64,7 +76,7 @@ export function CrearPlanillaCiudadSection() {
   const ajuste = useQuery({
     queryKey: ["lote-ajuste", lote, codMen],
     queryFn: () => gestionesApi.loteAjuste(lote, codMen).then((r) => r.data),
-    enabled: puede && encendido && /^[1-9]\d{4,5}$/.test(lote) && !!codMen,
+    enabled: puede && encendido && !directa && /^[1-9]\d{4,5}$/.test(lote) && !!codMen,
     retry: false,
   });
 
@@ -76,14 +88,14 @@ export function CrearPlanillaCiudadSection() {
   });
   const listaOrdenes = [...new Set(ordenes.split(/\D+/).filter(Boolean))];
   const buscar = useMutation({
-    mutationFn: () => gestionesApi.fisPorOrden(codMen, listaOrdenes).then((r) => r.data),
+    mutationFn: () => gestionesApi.fisPorOrden(codMen, listaOrdenes, directa).then((r) => r.data),
     onSuccess: (d) => {
-      const nuevas = new Set(d.fis.map((f) => f.fis));
+      const nuevas = new Set(d.fis.map(clave));
       // Las leídas con la pistola se conservan
-      const sueltas = filas.filter((f) => !f.ciudades && !nuevas.has(f.fis));
+      const sueltas = filas.filter((f) => !f.ciudades && !nuevas.has(clave(f)));
       setFilas([...sueltas, ...d.fis]);
-      setQuitadas(new Set(d.fis.filter((f) => !f.marcada).map((f) => f.fis)));
-      leidas.current = new Set([...sueltas, ...d.fis].map((f) => f.fis));
+      setQuitadas(new Set(d.fis.filter((f) => !f.marcada).map(clave)));
+      leidas.current = new Set([...sueltas, ...d.fis].map(clave));
       setErrorFis("");
     },
   });
@@ -93,6 +105,8 @@ export function CrearPlanillaCiudadSection() {
     setQuitadas(new Set());
     leidas.current.clear();
     setErrorFis("");
+    setAjustes([]);
+    setErrorAjuste("");
     buscar.reset();
   }
 
@@ -103,8 +117,12 @@ export function CrearPlanillaCiudadSection() {
   }, [aplicadas, qc]);
 
   const crear = useMutation({
-    mutationFn: () =>
-      gestionesApi.crearEnvioCiudad({
+    mutationFn: () => directa
+      ? gestionesApi.crearCiudadDirecta({
+        cod_men: codMen, transporta: transporta.trim(), num_guia: guia.trim(),
+        sectores: fis.map(({ orden, cod_sec }) => ({ orden, cod_sec })), ajustes: ajustes.map((a) => a.serial),
+      })
+      : gestionesApi.crearEnvioCiudad({
         cod_men: codMen, transporta: transporta.trim(), num_guia: guia.trim(), lote_aj: lote,
         fis: fis.map((f) => f.fis),
       }),
@@ -118,7 +136,10 @@ export function CrearPlanillaCiudadSection() {
   });
   const anular = useMutation({
     mutationFn: (id: number) => gestionesApi.anularEnvioCiudad(id),
-    onSettled: () => qc.invalidateQueries({ queryKey: ["ciudad-envios"] }),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ["ciudad-envios"] });
+      qc.invalidateQueries({ queryKey: ["planillas-ciudades"] });
+    },
     onError: (e) => alert(detalle(e, "No se pudo anular")),
   });
 
@@ -133,16 +154,39 @@ export function CrearPlanillaCiudadSection() {
       setErrorFis(`La FIS ${serial} ya está en la lista.`);
       return;
     }
-    leidas.current.add(serial);
+    if (!directa) leidas.current.add(serial);
     setErrorFis("");
     setConsultando((n) => n + 1);
     cola.current = cola.current.then(async () => {
       try {
-        const f = (await gestionesApi.fisCiudad(serial)).data;
+        const f = (await (directa ? gestionesApi.sectorCiudad(serial) : gestionesApi.fisCiudad(serial))).data;
+        if (directa && leidas.current.has(clave(f))) {
+          setErrorFis(`El sector ${f.cod_sec} de la orden ${f.orden} ya está en la lista.`);
+          return;
+        }
+        leidas.current.add(clave(f));
         setFilas((prev) => [f, ...prev]);
       } catch (e) {
-        leidas.current.delete(serial);
-        setErrorFis(detalle(e, `No se pudo consultar la FIS ${serial}`));
+        if (!directa) leidas.current.delete(serial);
+        setErrorFis(detalle(e, `No se pudo consultar ${serial}`));
+      } finally {
+        setConsultando((n) => n - 1);
+      }
+    });
+  }
+
+  function leerAjuste() {
+    const codigo = suelta.trim();
+    setSuelta("");
+    if (!codigo) return;
+    setErrorAjuste("");
+    setConsultando((n) => n + 1);
+    cola.current = cola.current.then(async () => {
+      try {
+        const a = (await gestionesApi.ajusteCiudad(codigo)).data;
+        setAjustes((prev) => prev.some((x) => x.serial === a.serial) ? prev : [a, ...prev]);
+      } catch (e) {
+        setErrorAjuste(detalle(e, `No se pudo consultar la guía ${codigo}`));
       } finally {
         setConsultando((n) => n - 1);
       }
@@ -157,15 +201,17 @@ export function CrearPlanillaCiudadSection() {
     });
   }
 
-  const fis = filas.filter((f) => !quitadas.has(f.fis));
+  const fis = filas.filter((f) => !quitadas.has(clave(f)));
   const sobresFis = fis.reduce((t, f) => t + f.sobres, 0);
-  const total = sobresFis + (ajuste.data?.sobres ?? 0);
-  const listo = !!codMen && !!transporta.trim() && !!guia.trim() && !!ajuste.data && total > 0 && !consultando && !buscar.isPending;
+  const nombreFis = !directa ? "FIS" : fis.length === 1 ? "sector" : "sectores";
+  const sobresAjuste = directa ? ajustes.length : ajuste.data?.sobres ?? 0;
+  const total = sobresFis + sobresAjuste;
+  const listo = !!codMen && !!transporta.trim() && !!guia.trim() && (directa || !!ajuste.data) && total > 0 && !consultando && !buscar.isPending;
 
   function confirmar() {
     const c = couriers.find((p) => p.codigo === codMen);
-    if (confirm(`¿Crear la planilla de ${c?.nombre_completo ?? codMen}?\n\n${fis.length} FIS (${sobresFis} sobres) y ` +
-      `${ajuste.data?.sobres ?? 0} sobres del Lote AJ ${lote}.\n${transporta} · guía ${guia}`))
+    if (confirm(`¿Crear la planilla de ${c?.nombre_completo ?? codMen}?\n\n${fis.length} ${nombreFis} (${sobresFis} sobres) y ` +
+      `${sobresAjuste} ${directa ? (sobresAjuste === 1 ? "guía suelta" : "guías sueltas") : `sobres del Lote AJ ${lote}`}.\n${transporta} · guía ${guia}`))
       crear.mutate();
   }
 
@@ -173,7 +219,7 @@ export function CrearPlanillaCiudadSection() {
     <div className="bg-white rounded-xl border border-gray-200 p-4 mb-4">
       <h2 className="text-sm font-semibold text-gray-800 mb-1 flex items-center gap-2">
         <PackagePlus size={16} /> Crear planilla de ciudades
-        {aplicador.data && (
+        {!directa && aplicador.data && (
           <span className={`ml-auto text-[11px] font-normal px-2 py-0.5 rounded-full ${aplicador.data.activo ? "bg-green-100 text-green-800" : "bg-red-100 text-red-700"}`}>
             Aplicador del SCO: {aplicador.data.activo ? "activo" : "detenido"}
           </span>
@@ -182,8 +228,16 @@ export function CrearPlanillaCiudadSection() {
       {encendido && (
         <>
           <p className="text-xs text-gray-500 mb-3">
-            Escoge el courier y escribe las órdenes: salen las FIS de las ciudades que lleva. El SCO crea la planilla y le pone el número.
+            Escoge el courier y escribe las órdenes: salen {directa ? "los sectores" : "las FIS"} de las ciudades que lleva.
+            {directa ? " La planilla queda creada de una vez, con su número." : " El SCO crea la planilla y le pone el número."}
           </p>
+          {modo === "piloto" && puente && (
+            <label className="mb-3 flex items-center gap-2 text-xs text-gray-700">
+              <input type="checkbox" checked={pedirDirecta} disabled={buscar.isPending || consultando > 0 || crear.isPending}
+                onChange={(e) => { setPedirDirecta(e.target.checked); vaciar(); }} />
+              Planilla directa en el ERP (piloto): solo las órdenes ingresadas directo
+            </label>
+          )}
           <div className="flex flex-wrap gap-2 mb-2">
             <select aria-label="Courier" value={codMen} disabled={buscar.isPending || consultando > 0}
               onChange={(e) => { setCodMen(e.target.value); vaciar(); }} className={`${CAMPO} min-w-[220px]`}>
@@ -196,11 +250,13 @@ export function CrearPlanillaCiudadSection() {
               onChange={(e) => setTransporta(e.target.value.toUpperCase())} className={`${CAMPO} w-40`} />
             <input aria-label="Número de guía" placeholder="Número de guía" maxLength={15} value={guia}
               onChange={(e) => setGuia(e.target.value.toUpperCase())} className={`${CAMPO} w-44`} />
-            <input aria-label="Lote AJ" placeholder="Lote AJ" inputMode="numeric" maxLength={6} value={lote}
-              onChange={(e) => setLote(e.target.value.replace(/\D/g, ""))} className={`${CAMPO} w-28`} />
+            {!directa && (
+              <input aria-label="Lote AJ" placeholder="Lote AJ" inputMode="numeric" maxLength={6} value={lote}
+                onChange={(e) => setLote(e.target.value.replace(/\D/g, ""))} className={`${CAMPO} w-28`} />
+            )}
           </div>
-          {ajuste.isError && <p className="text-xs text-red-600 mb-2">{detalle(ajuste.error, "No se pudo consultar el Lote AJ")}</p>}
-          {ajuste.data && (
+          {!directa && ajuste.isError && <p className="text-xs text-red-600 mb-2">{detalle(ajuste.error, "No se pudo consultar el Lote AJ")}</p>}
+          {!directa && ajuste.data && (
             <p className="text-xs text-gray-600 mb-2">
               Lote AJ {ajuste.data.lote}: {ajuste.data.sobres.toLocaleString()} sobres de este courier.
               {ajuste.data.ya_salieron > 0 && (
@@ -211,7 +267,7 @@ export function CrearPlanillaCiudadSection() {
           {codMen && cobertura.data && (
             <p className="text-xs text-gray-600 mb-2">
               {cobertura.data.length === 0
-                ? "A este courier no se le ha mandado nada en los últimos 6 meses: agrega las FIS con la pistola."
+                ? "A este courier no se le ha mandado nada en los últimos 6 meses: agrega lo que lleve con la pistola."
                 : <>Lleva: {cobertura.data.map((d, i) => (
                     <span key={d.departamento} title={d.ciudades.join(", ")}>
                       {i > 0 && " · "}<b className="font-semibold">{d.departamento || "Sin departamento"}</b> ({d.ciudades.length})
@@ -224,7 +280,7 @@ export function CrearPlanillaCiudadSection() {
               onChange={(e) => setOrdenes(e.target.value)} className={`${CAMPO} flex-1 min-w-[240px]`} />
             <button type="submit" disabled={!codMen || listaOrdenes.length === 0 || buscar.isPending || consultando > 0}
               className="px-4 py-2 text-sm border border-primary text-primary rounded-lg font-medium disabled:opacity-50">
-              {buscar.isPending ? "Buscando…" : "Traer FIS"}
+              {buscar.isPending ? "Buscando…" : directa ? "Traer sectores" : "Traer FIS"}
             </button>
           </form>
           {buscar.isError && <p role="alert" className="text-sm text-red-600 mb-2">{detalle(buscar.error, "No se pudieron consultar las órdenes")}</p>}
@@ -242,7 +298,7 @@ export function CrearPlanillaCiudadSection() {
               {buscar.data.otros.length > 0 && (
                 <p>
                   Para otros: {buscar.data.otros.map((o) =>
-                    `${o.courier ?? o.cod_men ?? "Bogotá o ciudades sin courier"} (${o.fis} FIS, ${o.sobres.toLocaleString()} sobres)`).join(" · ")}
+                    `${o.courier ?? o.cod_men ?? "Bogotá o ciudades sin courier"} (${o.fis} ${directa ? (o.fis === 1 ? "sector" : "sectores") : "FIS"}, ${o.sobres.toLocaleString()} sobres)`).join(" · ")}
                 </p>
               )}
             </div>
@@ -254,16 +310,16 @@ export function CrearPlanillaCiudadSection() {
                   <tr className="text-left text-gray-500 border-b">
                     <th className="py-1.5 pr-3">Va</th><th className="py-1.5 pr-3">Orden</th>
                     <th className="py-1.5 pr-3">Departamento y ciudades</th><th className="py-1.5 pr-3">Sector</th>
-                    <th className="py-1.5 pr-3">FIS</th><th className="py-1.5 pr-3">Entidad</th>
+                    {!directa && <th className="py-1.5 pr-3">FIS</th>}<th className="py-1.5 pr-3">Entidad</th>
                     <th className="py-1.5 pr-3 text-right">Sobres</th>
                   </tr>
                 </thead>
                 <tbody>
                   {filas.map((f) => (
-                    <tr key={f.fis} className={`border-b border-gray-100 align-top ${f.aviso ? "bg-amber-50" : ""}`}>
+                    <tr key={clave(f)} className={`border-b border-gray-100 align-top ${f.aviso ? "bg-amber-50" : ""}`}>
                       <td className="py-1.5 pr-3">
-                        <input type="checkbox" aria-label={`Llevar la FIS ${f.fis}`} checked={!quitadas.has(f.fis)}
-                          onChange={() => alternar(f.fis)} />
+                        <input type="checkbox" aria-label={f.fis ? `Llevar la FIS ${f.fis}` : `Llevar el sector ${f.cod_sec} de la orden ${f.orden}`}
+                          checked={!quitadas.has(clave(f))} onChange={() => alternar(clave(f))} />
                       </td>
                       <td className="py-1.5 pr-3 font-mono">{f.orden}</td>
                       <td className="py-1.5 pr-3">
@@ -277,7 +333,7 @@ export function CrearPlanillaCiudadSection() {
                         {f.aviso && <span className="block text-amber-700">{f.aviso}</span>}
                       </td>
                       <td className="py-1.5 pr-3 font-mono">{f.cod_sec}</td>
-                      <td className="py-1.5 pr-3 font-mono">{f.fis}</td>
+                      {!directa && <td className="py-1.5 pr-3 font-mono">{f.fis}</td>}
                       <td className="py-1.5 pr-3 text-gray-500">{f.entidad}</td>
                       <td className="py-1.5 pr-3 text-right">{f.sobres.toLocaleString()}</td>
                     </tr>
@@ -287,21 +343,44 @@ export function CrearPlanillaCiudadSection() {
             </div>
           )}
           <form onSubmit={(e) => { e.preventDefault(); leer(); }} className="flex items-center gap-3 mb-2">
-            <input aria-label="FIS" placeholder="Agregar FIS suelta (pistola)" inputMode="numeric" maxLength={10} value={lectura}
+            <input aria-label={directa ? "Sector" : "FIS"} placeholder={directa ? "Agregar un sector: lee una de sus guías" : "Agregar FIS suelta (pistola)"}
+              inputMode="numeric" maxLength={directa ? 20 : 10} value={lectura}
               disabled={!codMen || buscar.isPending}
-              onChange={(e) => setLectura(e.target.value.replace(/\D/g, ""))} className={`${CAMPO} w-64`} />
+              onChange={(e) => setLectura(e.target.value.replace(/\D/g, ""))} className={`${CAMPO} w-80`} />
             <span className="text-xs text-gray-600">
-              {fis.length} FIS · {sobresFis.toLocaleString()} sobres{consultando > 0 && " · consultando…"}
+              {fis.length} {nombreFis} · {sobresFis.toLocaleString()} sobres{consultando > 0 && " · consultando…"}
             </span>
           </form>
           {errorFis && <p role="alert" className="text-sm font-medium text-red-600 mb-2">{errorFis}</p>}
+          {directa && (
+            <>
+              <form onSubmit={(e) => { e.preventDefault(); leerAjuste(); }} className="flex items-center gap-3 mb-2">
+                <input aria-label="Guía suelta" placeholder="Agregar una guía suelta (ajuste)" inputMode="numeric" maxLength={20}
+                  value={suelta} disabled={!codMen} onChange={(e) => setSuelta(e.target.value.replace(/\D/g, ""))} className={`${CAMPO} w-80`} />
+                <span className="text-xs text-gray-600">{ajustes.length.toLocaleString()} {ajustes.length === 1 ? "guía suelta" : "guías sueltas"}</span>
+              </form>
+              {errorAjuste && <p role="alert" className="text-sm font-medium text-red-600 mb-2">{errorAjuste}</p>}
+              {ajustes.length > 0 && (
+                <ul className="mb-2 max-h-48 overflow-auto text-xs">
+                  {ajustes.map((a) => (
+                    <li key={a.serial} className="flex flex-wrap gap-x-3 border-b border-gray-100 py-1">
+                      <span className="font-mono">{a.serial}</span><span>Orden {a.orden}</span><span>{a.ciudad}</span>
+                      {a.aviso && <span className="text-amber-700">{a.aviso}</span>}
+                      <button type="button" className="text-red-600 hover:underline"
+                        onClick={() => setAjustes((prev) => prev.filter((x) => x.serial !== a.serial))}>Quitar</button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          )}
           <div className="flex items-center gap-3">
             <button type="button" onClick={confirmar} disabled={!listo || crear.isPending}
               className="px-4 py-2 text-sm bg-primary hover:bg-primary-hover text-white rounded-lg font-medium disabled:opacity-50">
               {crear.isPending ? "Creando…" : `Crear planilla (${total.toLocaleString()} sobres)`}
             </button>
             {crear.isError && <span className="text-xs text-red-600">{detalle(crear.error, "No se pudo crear la planilla.")}</span>}
-            {aplicador.data && !aplicador.data.activo && (
+            {!directa && aplicador.data && !aplicador.data.activo && (
               <span className="text-xs text-red-600">El aplicador del SCO está detenido: la planilla quedará en cola.</span>
             )}
           </div>
@@ -327,8 +406,8 @@ export function CrearPlanillaCiudadSection() {
                   <td className="py-1.5 pr-3">{new Date(e.creado_en).toLocaleString("es-CO", { dateStyle: "short", timeStyle: "short" })}</td>
                   <td className="py-1.5 pr-3"><span className="font-mono">{e.cod_men}</span>{e.courier ? ` · ${e.courier}` : ""}</td>
                   <td className="py-1.5 pr-3">{e.transporta} · {e.num_guia}</td>
-                  <td className="py-1.5 pr-3 font-mono">{e.lote_aj}</td>
-                  <td className="py-1.5 pr-3 text-right" title={e.sobres_fis != null ? `${e.sobres_fis} de FIS y ${e.sobres_aj} de ajuste` : undefined}>
+                  <td className="py-1.5 pr-3 font-mono">{e.lote_aj || "—"}</td>
+                  <td className="py-1.5 pr-3 text-right" title={e.sobres_fis != null ? `${e.sobres_fis} de ${e.directo ? "sectores" : "FIS"} y ${e.sobres_aj} de ajuste` : undefined}>
                     {e.sobres_fis != null ? `${(e.sobres_fis + (e.sobres_aj ?? 0)).toLocaleString()} / ` : ""}{e.sobres.toLocaleString()}
                   </td>
                   <td className="py-1.5 pr-3">
@@ -341,6 +420,14 @@ export function CrearPlanillaCiudadSection() {
                         onClick={() => { if (confirm(`¿Anular la planilla #${e.id} antes de que llegue al SCO?`)) anular.mutate(e.id); }}>
                         Anular
                       </button>
+                    ) : e.directo && e.estado === "aplicado" ? (
+                      <>
+                        {e.omitidas ? <span className="mr-2">{e.mensaje}</span> : null}
+                        <button type="button" disabled={anular.isPending} className="text-red-600 hover:underline disabled:opacity-50"
+                          onClick={() => { if (confirm(`¿Deshacer la planilla ${e.planilla}? Sus guías vuelven a como estaban.`)) anular.mutate(e.id); }}>
+                          Deshacer
+                        </button>
+                      </>
                     ) : (e.estado !== "aplicado" || e.omitidas ? e.mensaje : "")}
                   </td>
                 </tr>
@@ -348,7 +435,8 @@ export function CrearPlanillaCiudadSection() {
             </tbody>
           </table>
           <p className="text-[11px] text-gray-400 mt-2">
-            La planilla aparece abajo para enviarla unos 10 minutos después de aplicada.
+            {directa ? "La planilla aparece abajo de una vez, para enviarla al courier."
+              : "La planilla aparece abajo para enviarla unos 10 minutos después de aplicada."}
           </p>
         </div>
       )}
