@@ -177,7 +177,7 @@ async def escribir(c: AsyncConnection, ingreso: int, orden: Orden, guias: Sequen
         UPDATE operacion.ingreso_ordenes SET directa = true, serial_primero = :p, serial_ultimo = :f,
                configuracion = CAST(:c AS jsonb), arrastre_aviso = :a WHERE id = :i"""),
                     {"p": seriales[0], "f": seriales[-1], "c": json.dumps(config), "i": ingreso,
-                     "a": "; ".join(faltan) or None})
+                     "a": "; ".join(faltan).replace("la ruta no se compara", "las guías quedan sin ruta") or None})
     return Escrita(seriales[0], seriales[-1], sum(bool(f["propuesta"]) for f in filas))
 
 

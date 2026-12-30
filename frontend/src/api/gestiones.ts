@@ -151,6 +151,8 @@ export interface VistaPreviaLleva {
   sectores: SectorLleva[];
   total_guias: number;
   detalle_sectores: DetalleSector[];
+  /** Guías de estos sectores que van en la otra clase de planilla (directa o por el SCO). */
+  otras_guias: number;
 }
 
 /** Planilla-lleva creada en el ERP: el replicador la sube al SCO y plan_erp.prg la aplica. */
@@ -169,9 +171,13 @@ export interface EnvioLleva {
   mensaje: string | null;
   entregado_en: string | null;
   resuelto_en: string | null;
+  /** La escribió el ERP, sin pasar por el SCO. */
+  directo: boolean;
 }
 
 export interface EstadoAplicador {
+  /** ESCRITURA_DIRECTA */
+  directa: "no" | "piloto" | "si";
   activo: boolean;
   visto_en: string | null;
   valor: string | null;
@@ -313,10 +319,10 @@ export const gestionesApi = {
     mensajero_id?: number;
   }) => api.get<PlanillaResumen[]>("/gestiones/planillas/resumen", { params }),
 
-  vistaPreviaLleva: (body: { cod_men: string; sectores: string[]; ordenes?: string[] }) =>
+  vistaPreviaLleva: (body: { cod_men: string; sectores: string[]; ordenes?: string[]; directa?: boolean }) =>
     api.post<VistaPreviaLleva>("/gestiones/planillas/lleva/vista-previa", body),
 
-  crearEnvioLleva: (body: { cod_men: string; sectores: string[]; ordenes?: string[]; quitar?: string[] }) =>
+  crearEnvioLleva: (body: { cod_men: string; sectores: string[]; ordenes?: string[]; quitar?: string[]; directa?: boolean }) =>
     api.post<EnvioLleva>("/gestiones/planillas/lleva/envios", body),
 
   enviosLleva: () => api.get<EnvioLleva[]>("/gestiones/planillas/lleva/envios"),

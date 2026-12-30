@@ -45,6 +45,7 @@ PAGE_CATALOG: list[PageDef] = [
     PageDef("paquetes_estancados", "Paquetes Estancados", "/paquetes-estancados"),
     PageDef("tiempo_entrega", "Tiempo de Entrega", "/tiempo-entrega"),
     PageDef("ingreso_ordenes", "Ingreso de Órdenes", "/ingreso-ordenes"),
+    PageDef("cajonera", "Cajonera", "/cajonera"),
     PageDef("consulta_ordenes", "Consulta de Órdenes", "/consulta-ordenes"),
     PageDef("seguimiento_tareas", "Tareas y Proyectos", "/seguimiento"),
 ]
