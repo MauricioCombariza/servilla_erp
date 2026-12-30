@@ -21,6 +21,8 @@ from app.config import settings
 from app.database import get_db
 from app.schemas.ingreso_ordenes import (
     CrearEntrada,
+    DecidirEntrada,
+    Devolucion,
     GuiaRevisada,
     Ingreso,
     LayoutCliente,
@@ -30,10 +32,12 @@ from app.schemas.ingreso_ordenes import (
     RevisarEntrada,
     Revision,
 )
-from app.services import cifrado_s6, guias_consulta, impresion_guias, ingreso_arrastre
+from app.services import cifrado_s6, guias_consulta, impresion_guias, ingreso_arrastre, ingreso_directo
 from app.services import ingreso_ordenes as svc
+from app.services.escritura_guias import EscrituraApagada
 from app.services.ingreso_importador import ArchivoInvalido, Fila, layout_de, leer, revisar
 from app.services.ingreso_reglas import fecha_radicacion
+from app.services.numeracion import SerieAgotada, SinContador
 from app.services.planilla_lleva import estado_aplicador
 
 router = APIRouter(prefix="/api/ingreso-ordenes", tags=["ingreso-ordenes"])
@@ -54,7 +58,8 @@ async def opciones(db: AsyncSession = Depends(get_db), _=_auth):
     return Opciones(prueba=settings.ingreso_ordenes_prueba, siguiente=await svc.siguiente_numero(c),
                     f_radica=fecha_radicacion(svc.ahora()), clientes=await svc.clientes(c),
                     layouts=await _layouts(c), sectores=sorted(await svc.sectores_validos(c)),
-                    aplicador_activo=(await estado_aplicador(c)).activo)
+                    aplicador_activo=(await estado_aplicador(c)).activo,
+                    directa=settings.escritura_directa)
 
 
 @router.put("/layouts", response_model=LayoutCliente)
@@ -142,7 +147,11 @@ async def numero_libre(numero: int, db: AsyncSession = Depends(get_db), _=_auth)
 @router.post("", response_model=Ingreso, status_code=201)
 async def crear(body: CrearEntrada, db: AsyncSession = Depends(get_db), usuario: dict = _auth):
     try:
-        llaves, llave_salida = cifrado_s6.cargar(), svc.llave_puente()
+        directa = ingreso_directo.corresponde(body.destino, body.directa)
+    except ingreso_directo.NoSePuede as err:
+        raise HTTPException(status_code=422, detail=str(err))
+    try:
+        llaves, llave_salida = cifrado_s6.cargar(), None if directa else svc.llave_puente()
     except (cifrado_s6.SinLlaves, svc.SinLlavePuente):
         raise HTTPException(status_code=503, detail="El ingreso no está disponible (faltan las llaves de cifrado)")
     filas, sectores, _del_archivo = _entrada(body)
@@ -151,12 +160,16 @@ async def crear(body: CrearEntrada, db: AsyncSession = Depends(get_db), usuario:
     try:
         ingreso = await svc.crear(c, e, filas, sectores=sectores, llaves=llaves, llave_salida=llave_salida,
                                   usuario_id=usuario.get("id"), archivo_nombre=body.archivo_nombre,
-                                  archivo_sha256=body.archivo_sha256)
+                                  archivo_sha256=body.archivo_sha256, directa=directa)
+    except (SinContador, SerieAgotada) as err:
+        raise HTTPException(status_code=409, detail=str(err))
     except svc.OrdenRepetida as err:
         raise HTTPException(status_code=409, detail=str(err))
     except svc.OrdenInvalida as err:
         raise HTTPException(status_code=422, detail=str(err))
     except IntegrityError as err:
+        if "ux_guias_serial" in str(err.orig):
+            raise HTTPException(status_code=409, detail="Un serial de la orden ya existe: no se ingresó nada")
         if "uq_ingreso_ordenes_orden" not in str(err.orig):
             raise
         raise HTTPException(status_code=409, detail=f"La orden {body.numero} ya se ingresó en el ERP")
@@ -178,6 +191,8 @@ async def anular(ingreso: int, db: AsyncSession = Depends(get_db), _=_auth):
         anulada = await svc.anular(await db.connection(), ingreso)
     except svc.YaEnSco:
         raise HTTPException(status_code=409, detail="La orden ya está en el SCO: no se puede anular desde el ERP")
+    except ingreso_directo.NoSePuede as err:
+        raise HTTPException(status_code=409, detail=str(err))
     if not anulada:
         raise HTTPException(status_code=404, detail="La orden no existe o ya estaba anulada")
     await db.commit()
@@ -201,6 +216,23 @@ async def pedir_arrastre(ingreso: int, db: AsyncSession = Depends(get_db), usuar
     await db.commit()
 
 
+@router.get("/{ingreso}/devoluciones", response_model=list[Devolucion])
+async def devoluciones(ingreso: int, db: AsyncSession = Depends(get_db), _=_auth):
+    return await ingreso_directo.devoluciones(await db.connection(), ingreso)
+
+
+@router.post("/{ingreso}/devoluciones", status_code=204)
+async def decidir_devoluciones(ingreso: int, body: DecidirEntrada, db: AsyncSession = Depends(get_db),
+                               usuario: dict = _auth):
+    try:
+        await ingreso_directo.decidir(await db.connection(), ingreso, body.secuencias, devolver=body.devolver,
+                                      usuario_id=usuario.get("id"))
+    except (ingreso_directo.NoSePuede, EscrituraApagada) as err:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail=str(err))
+    await db.commit()
+
+
 # ── Impresión de guías ───────────────────────────────────────────────────────────
 
 async def _impresion(c: AsyncConnection, orden: int) -> impresion_guias.Impresion:
@@ -208,8 +240,10 @@ async def _impresion(c: AsyncConnection, orden: int) -> impresion_guias.Impresio
         imp = await impresion_guias.leer(c, orden)
     except impresion_guias.SoloAliadas as err:
         raise HTTPException(status_code=422, detail=str(err))
+    except cifrado_s6.SinLlaves:
+        raise HTTPException(status_code=503, detail="No se puede imprimir (faltan las llaves de cifrado)")
     if imp is None:
-        raise HTTPException(status_code=404, detail=f"La orden {orden} todavía no ha llegado del SCO")
+        raise HTTPException(status_code=404, detail=f"La orden {orden} no existe o todavía no ha llegado del SCO")
     return imp
 
 
@@ -221,7 +255,8 @@ async def orden_para_imprimir(orden: int = Path(ge=1, le=999_999), db: AsyncSess
     return OrdenImprimir(orden=orden, entidad=impresion_guias.t(g, "no_entidad"),
                          servicio=impresion_guias.t(g, "n_servicio"), guias=len(imp.guias), aliadas=imp.aliadas,
                          sin_arrastre=imp.sin_arrastre, ordenar_por=imp.ordenar_por,
-                         pendiente=imp.pendiente, formatos=imp.formatos, partes=impresion_guias.partes(imp))
+                         pendiente=imp.pendiente, por_revisar=imp.por_revisar, formatos=imp.formatos,
+                         partes=impresion_guias.partes(imp))
 
 
 @router.get("/impresion/{orden}/pdf")

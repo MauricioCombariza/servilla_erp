@@ -8,6 +8,7 @@ No confundir con sectorizacion_service: esas son las zonas de paquetes.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 from app.services.dirnum_service import generar_direccion_numerica
 from app.services.estandarizar_direcciones import estandarizar_direccion
@@ -35,6 +36,8 @@ N_DANADA = re.compile(r"(?:(?<=\d)|(?<=\d[A-Z]))Ñ +(?=\d)|(?<=[\dA-Z]) Ñ *(?=\
 _N_DE_NUMERO = re.compile(N_DANADA.pattern + r"|(?<=[\dA-Z]) (?:N|NO|NRO|\*) +(?=\d)")
 
 
+# Al ingresar una orden la misma dirección se pide unas 8 veces: con 6.000 guías eran 25 s
+@lru_cache(maxsize=16_384)
 def direccion_ajustada(direccion: str | None) -> str | None:
     texto = " ".join((direccion or "").upper().split())
     texto = re.sub(r"\bSUR\s+E\b", "SUR ESTE", texto)

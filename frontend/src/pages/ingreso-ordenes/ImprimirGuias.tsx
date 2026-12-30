@@ -53,7 +53,8 @@ export function ImprimirGuias() {
           )}
           {r.pendiente && (
             <p className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-              {r.pendiente}. Espera unos minutos y busca otra vez para imprimirlas en el orden correcto.
+              {r.pendiente}. {r.por_revisar > 0 ? "Decídelas arriba, en Últimas órdenes, y busca otra vez."
+                : "Espera unos minutos y busca otra vez para imprimirlas en el orden correcto."}
             </p>
           )}
           {r.sin_arrastre > 0 && !r.pendiente && (

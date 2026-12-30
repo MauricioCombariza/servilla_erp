@@ -110,6 +110,7 @@ class Reglas:
     por_historia: Mapping[str, tuple[str, str]] = field(default_factory=dict)
     con_arrastre: frozenset[str] = frozenset()  # sectores con def_sect.arrastre
     rutas: Mapping[tuple[str, str], Sequence[tuple[str, str]]] | None = None  # None: no está bas_eje
+    devoluciones: bool = True  # False: calcula el sector sin poner ninguna devolución (`proponer`)
 
 
 # ── FoxPro ───────────────────────────────────────────────────────────────────────
@@ -184,9 +185,11 @@ def _local(g: Guia) -> bool:
     return igual(g.ciudad1, "BOGOT") or igual(g.ciudad1, "SOACHA") or g.retorno == "i"
 
 
-def _ajustar(g: Guia, a: Anterior) -> bool:
+def _ajustar(g: Guia, a: Anterior, r: Reglas) -> bool:
     """Misma dirección con otro sector en la guía anterior: toma aquel sector."""
     if g.cod_sec == a.cod_sec or igual(g.cod_sec, "*"):
+        return False
+    if a.cod_sec.startswith("*") and not r.devoluciones:
         return False
     misma = g.dir_ori == a.dir_ori if g.dir_ori else g.dirdes1 == a.dirdes1
     if not misma or igual(a.cod_sec, "_VIP") or igual(a.cod_sec, "_EXCLUIR"):
@@ -221,17 +224,17 @@ def _trabajo(g: Guia, viejo: Anterior, reciente: Anterior, r: Reglas) -> None:
 
     if g.retorno == "i" and not g.dpto2:
         instruccion, tipo = r.por_historia.get(llave_historia(g.est_his), ("", ""))
-        if tipo:
+        if tipo and (r.devoluciones or not tipo.startswith("*")):
             if instruccion:
                 for campo, valor in leer_macro(instruccion, tipo).items():
                     setattr(g, campo, valor.rstrip())
             g.marcas.append("HIS")
 
     if g.cod_sec in r.con_arrastre and _local(g):
-        ajustada = _ajustar(g, reciente)
+        ajustada = _ajustar(g, reciente, r)
         _poner_ruta(g, r, g.dirdes1)
         if not ajustada:
-            _ajustar(g, viejo)
+            _ajustar(g, viejo, r)
             _poner_ruta(g, r, g.dirdes1)
 
 
@@ -254,8 +257,31 @@ def aplicar(guia: Guia, viejo: Anterior, reciente: Anterior, reglas: Reglas) -> 
     _trabajo(g, viejo, reciente, reglas)
     if not igual(g.cod_sec, "*"):
         g.dir_num = guia.dir_num
-    _devolver(g)
+    if reglas.devoluciones:
+        _devolver(g)
     return g
+
+
+def recien_ingresada(g: Guia, destino: str, reglas: Reglas) -> Guia:
+    """La guía como la dejaba ord_erp.prg antes del arrastre: con ruta y direcciones especiales."""
+    g = replace(g)
+    _poner_ruta(g, reglas, g.dirdes1)
+    if any(len(d) > 8 and d.upper() in g.dirdes1.upper() for d, _ in reglas.especiales):
+        g.mot_esp = "SP"
+        if destino == "bcs":
+            g.cod_sec, g.entidad = "_VIP", "*VIP"
+    return g
+
+
+def proponer(guia: Guia, viejo: Anterior, reciente: Anterior, reglas: Reglas) -> tuple[Guia, str]:
+    """(la guía sin devolución, la devolución que sugiere la historia o vacío). Desde el corte, la decide una persona."""
+    con = aplicar(guia, viejo, reciente, reglas)
+    if not con.cod_sec.startswith("*") or guia.cod_sec.startswith("*"):
+        return con, ""
+    sin = aplicar(guia, viejo, reciente, replace(reglas, devoluciones=False))
+    if sin.cod_sec.startswith("*"):  # una corrección guardada también puede traerla
+        sin.cod_sec, sin.dir_num = guia.cod_sec, guia.dir_num
+    return sin, con.cod_sec
 
 
 def orden_completa(guias: Iterable[Guia], historia: Mapping[Llave, tuple[Anterior, Anterior]],

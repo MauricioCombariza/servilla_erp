@@ -24,6 +24,8 @@ export interface Opciones {
   layouts: LayoutCliente[];
   sectores: string[];
   aplicador_activo: boolean;
+  /** ESCRITURA_DIRECTA: si las órdenes se escriben en el ERP sin pasar por el SCO. */
+  directa: "no" | "piloto" | "si";
 }
 
 export interface FilaEntrada { numero: number; datos: Datos; sector: string | null; errores_archivo: string[] }
@@ -62,6 +64,7 @@ export interface OrdenNueva {
   ordenar_por: OrdenGuias;
   archivo_nombre: string | null;
   archivo_sha256: string | null;
+  directa: boolean;
   filas: FilaEntrada[];
 }
 
@@ -81,6 +84,20 @@ export interface Ingreso {
   arrastre: "en_cola" | "en_sco" | "hecho" | "error" | null;
   arrastre_mensaje: string | null;
   puede_arrastre: boolean;
+  directa: boolean;
+  /** Devoluciones que sugirió la historia y las que falta decidir. */
+  propuestas: number;
+  por_revisar: number;
+}
+
+export interface Devolucion {
+  secuencia: number;
+  serial: string;
+  ciudad: string;
+  sector: string;
+  propuesta: string;
+  devolver: boolean | null;
+  historia: string;
 }
 
 const entrada = (f: FilaEntrada): FilaEntrada => ({
@@ -96,8 +113,9 @@ export interface OrdenImprimir {
   aliadas: number;
   sin_arrastre: number;
   ordenar_por: OrdenGuias;
-  /** Por sector: qué falta para que el sector sea el definitivo. No se imprime antes. */
+  /** Qué falta para poder imprimirla: el arrastre o las devoluciones por revisar. */
   pendiente: string | null;
+  por_revisar: number;
   formatos: FormatoGuia[];
   partes: number;
 }
@@ -123,6 +141,9 @@ export const ingresoOrdenesApi = {
     api.post<Ingreso>("/ingreso-ordenes", { ...o, filas: o.filas.map(entrada) }).then((r) => r.data),
   historial: () => api.get<Ingreso[]>("/ingreso-ordenes").then((r) => r.data),
   arrastre: (id: number) => api.post(`/ingreso-ordenes/${id}/arrastre`),
+  devoluciones: (id: number) => api.get<Devolucion[]>(`/ingreso-ordenes/${id}/devoluciones`).then((r) => r.data),
+  decidir: (id: number, secuencias: number[], devolver: boolean) =>
+    api.post(`/ingreso-ordenes/${id}/devoluciones`, { secuencias, devolver }),
   anular: (id: number) => api.post(`/ingreso-ordenes/${id}/anular`),
   guardarLayout: (l: Omit<LayoutCliente, "id">) =>
     api.put<LayoutCliente>("/ingreso-ordenes/layouts", l).then((r) => r.data),

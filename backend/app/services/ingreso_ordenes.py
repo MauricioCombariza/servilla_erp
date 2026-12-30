@@ -17,7 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from app.config import settings
-from app.services import cifrado_s6, ingreso_arrastre
+from app.services import cifrado_s6, ingreso_arrastre, ingreso_directo
 from app.services import ingreso_reglas as reglas
 from app.services.ingreso_archivo import Orden, armar
 from app.services.ingreso_importador import Fila
@@ -116,12 +116,15 @@ async def siguiente_numero(c: AsyncConnection) -> int | None:
 
 async def clientes(c: AsyncConnection) -> list[dict]:
     """Cliente y servicio de las órdenes del último año, el más reciente primero: son los mismos textos
-    que ya usa el SCO, para no crear otro nombre del mismo cliente."""
+    que ya usa el SCO, para no crear otro nombre del mismo cliente. Las directas solo están en el ERP."""
     filas = await c.execute(text("""
         SELECT btrim(entidad) AS entidad, btrim(servicio) AS servicio,
                btrim(coalesce(cod_ser, '')) AS cod_ser, count(*)::int AS ordenes, max(f_llego) AS ultima
-          FROM legacy.ordenes
-         WHERE NOT _borrado AND f_llego > current_date - 365 AND btrim(coalesce(entidad, '')) <> ''
+          FROM (SELECT entidad, servicio, cod_ser, f_llego FROM legacy.ordenes WHERE NOT _borrado
+                 UNION ALL
+                SELECT upper(entidad), upper(servicio), cod_ser, llego_en::date FROM operacion.ingreso_ordenes
+                 WHERE directa AND anulado_en IS NULL) x
+         WHERE f_llego > current_date - 365 AND btrim(coalesce(entidad, '')) <> ''
          GROUP BY 1, 2, 3 ORDER BY 1, 4 DESC
     """))
     return [dict(f._mapping) for f in filas]
@@ -228,9 +231,10 @@ _SQL_GUIAS = text("""
 
 
 async def crear(c: AsyncConnection, e: Encabezado, filas: Sequence[Fila], *, sectores: dict[int, str],
-                llaves: cifrado_s6.Llaves, llave_salida: str, usuario_id: int | None,
-                archivo_nombre: str | None = None, archivo_sha256: str | None = None) -> int:
-    """Vuelve a revisar todo (no confía en lo que mostró la pantalla), guarda y deja el archivo en el puente."""
+                llaves: cifrado_s6.Llaves, llave_salida: str | None, usuario_id: int | None,
+                archivo_nombre: str | None = None, archivo_sha256: str | None = None, directa: bool = False) -> int:
+    """Vuelve a revisar todo (no confía en lo que mostró la pantalla), guarda y deja el archivo en el puente. Con
+    `directa` la escribe en operacion.guias y no usa el puente (ingreso_directo.corresponde)."""
     # De a una: así dos personas no pueden usar el mismo número ni el mismo serial de cliente
     await c.execute(text("SELECT pg_advisory_xact_lock(hashtext('ingreso_ordenes'))"))
     prueba = settings.ingreso_ordenes_prueba
@@ -252,7 +256,7 @@ async def crear(c: AsyncConnection, e: Encabezado, filas: Sequence[Fila], *, sec
     except ValueError as err:
         raise OrdenInvalida(str(err)) from None
     numeros = None
-    if settings.ingreso_arrastre:
+    if directa or settings.ingreso_arrastre:
         bogota = [g.datos["direccion"] for g in guias if reglas.es_bogota(g.datos["ciudad"])]
         vistas = await conocidas(c, bogota)
         antes = await ingreso_arrastre.anteriores(c, bogota)
@@ -273,6 +277,9 @@ async def crear(c: AsyncConnection, e: Encabezado, filas: Sequence[Fila], *, sec
         **{campo: [g.datos.get(campo, "") for g in guias]
            for campo in ("nombre", "direccion", "documento", "telefono", "celular", "barrio", "ciudad",
                          "departamento", "referencia", "producto")}})
+    if directa:
+        await ingreso_directo.escribir(c, ingreso, orden, guias, numeros or [], llaves=llaves, usuario_id=usuario_id)
+        return ingreso
     await c.execute(text("""INSERT INTO puente.orden_salida (id, archivo_c)
                             VALUES (:i, pgp_sym_encrypt_bytea(:a, :llave, :opc))"""),
                     {"i": ingreso, "a": contenido, "llave": llave_salida, "opc": cifrado_s6.OPCIONES})
@@ -331,6 +338,11 @@ async def listar(c: AsyncConnection, limite: int = 50, ingreso: int | None = Non
     filas = await c.execute(text("""
         SELECT o.id, o.orden, o.destino, o.prueba, o.entidad, o.servicio, o.comentario, o.guias, o.f_radica,
                o.f_vence, o.archivo_nombre, o.creado_en, o.anulado_en, o.serial_primero, o.serial_ultimo,
+               o.directa, o.arrastre_aviso,
+               (SELECT count(*) FROM operacion.ingreso_guias p WHERE p.ingreso_id = o.id AND p.propuesta IS NOT NULL
+                   AND p.devolver IS NULL) AS por_revisar,
+               (SELECT count(*) FROM operacion.ingreso_guias p WHERE p.ingreso_id = o.id
+                   AND p.propuesta IS NOT NULL) AS propuestas,
                s.entregado_en, r.linea, a.id AS a_id, a.entregado_en IS NOT NULL AS a_entregado, a.linea AS a_linea
           FROM operacion.ingreso_ordenes o
           LEFT JOIN puente.orden_salida s ON s.id = o.id
@@ -346,9 +358,12 @@ async def listar(c: AsyncConnection, limite: int = 50, ingreso: int | None = Non
         d = dict(f._mapping)
         linea, entregado, anulado = d.pop("linea"), d.pop("entregado_en"), d.pop("anulado_en")
         arrastre, arrastre_mensaje = ingreso_arrastre.estado(d.pop("a_id"), d.pop("a_entregado"), d.pop("a_linea"))
-        mensaje = None
+        mensaje, aviso = None, d.pop("arrastre_aviso")
         if anulado is not None:
             estado = "anulada"
+        elif f.directa:
+            estado, arrastre = "ingresada", "hecho"
+            arrastre_mensaje = f"Falta en el cálculo: {aviso}" if aviso else None
         elif linea is not None:
             r = leer_resultado(linea)
             estado, mensaje = r.estado, r.mensaje
@@ -365,10 +380,14 @@ async def listar(c: AsyncConnection, limite: int = 50, ingreso: int | None = Non
 
 async def anular(c: AsyncConnection, ingreso: int) -> bool:
     """Solo mientras esté en cola. False si no existe o ya estaba anulada."""
-    o = (await c.execute(text("SELECT anulado_en FROM operacion.ingreso_ordenes WHERE id = :i FOR UPDATE"),
+    o = (await c.execute(text("SELECT anulado_en, directa, orden FROM operacion.ingreso_ordenes WHERE id = :i FOR UPDATE"),
                          {"i": ingreso})).first()
     if o is None or o.anulado_en is not None:
         return False
+    if o.directa:
+        await ingreso_directo.anular(c, ingreso, o.orden)
+        await c.execute(text("UPDATE operacion.ingreso_ordenes SET anulado_en = now() WHERE id = :i"), {"i": ingreso})
+        return True
     if not (await c.execute(text("DELETE FROM puente.orden_salida WHERE id = :i AND entregado_en IS NULL"),
                             {"i": ingreso})).rowcount:
         raise YaEnSco
