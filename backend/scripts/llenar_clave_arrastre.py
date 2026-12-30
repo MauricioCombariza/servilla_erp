@@ -64,8 +64,9 @@ async def llenar(e: AsyncEngine, llaves: cifrado_s6.Llaves, *, lote: int = LOTE,
 
 
 async def _vacuum(e: AsyncEngine) -> None:
+    # PARALLEL 0: en paralelo pide 64 MB de memoria compartida, justo lo que tiene el contenedor de Postgres
     async with e.connect() as c:
-        await (await c.execution_options(isolation_level="AUTOCOMMIT")).execute(text("VACUUM (ANALYZE) operacion.guias"))
+        await (await c.execution_options(isolation_level="AUTOCOMMIT")).execute(text("VACUUM (ANALYZE, PARALLEL 0) operacion.guias"))
 
 
 async def main(revisar: bool, lote: int, pausa: float) -> None:
