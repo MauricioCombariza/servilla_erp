@@ -15,6 +15,7 @@ from sqlalchemy import text
 from app.config import settings
 from app.database import engine
 from app.services import cifrado_s6, etl_guias
+from scripts import llenar_clave_arrastre
 
 # Llaves solo de prueba (S6): las reales viven en /run/secrets del VPS
 LLAVES = cifrado_s6.Llaves(cifrado="prueba-cifrado-" + "c" * 40, indice="prueba-indice-" + "i" * 40)
@@ -333,3 +334,45 @@ async def test_ciclo_avisa_al_terminar_y_sigue_si_falla(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await etl_guias.ciclo(None, al_terminar=falla)
     assert len(corridas) == 2 and avisos == [1, 1]
+
+
+# ── Clave del arrastre (migración 089) ───────────────────────────────────────────
+
+def clave(*persona: str) -> bytes:
+    return cifrado_s6.clave_arrastre(LLAVES, *persona)
+
+
+async def test_clave_del_arrastre():
+    await fila("guia9901", 1, "S1", A25, nombred="PEÑA")
+    await fila("guia9902", 1, "S2", A25)
+    await correr()
+    g = await guias()
+    assert (g["S1"]["clave_arrastre"], g["S2"]["clave_arrastre"]) == (clave("", "", "PEÑA"), clave("", "", ""))
+    await fila("guia9901", 1, "S1", A25, nombred="PEÑA LUIS")
+    await correr()
+    assert (await guias())["S1"]["clave_arrastre"] == clave("", "", "PEÑA LUIS")
+
+
+async def test_llenar_las_que_ya_estaban():
+    for n in range(1, 8):
+        await fila("guia9901", n, f"S{n}", A25, nombred=f"ANA {n}")
+    await correr()
+    antes = await guias()
+    await _sql("UPDATE operacion.guias SET clave_arrastre = NULL WHERE serial <> 'S3'")
+    # El ETL no las toca si la fila no cambió: las llena el script
+    await correr(completa=True)
+    assert await llenar_clave_arrastre.faltan(engine) == 6
+    assert await llenar_clave_arrastre.llenar(engine, LLAVES, lote=4, pausa=0, vacuum_cada=4) == 6
+    assert await guias() == antes  # ni `actualizado` cambia
+    assert await llenar_clave_arrastre.llenar(engine, LLAVES, pausa=0) == 0
+
+
+async def test_repetida_guardada_sin_clave_la_recibe_al_ganar():
+    await fila("guia9901", 1, "S1", A25, nombred="VIEJA")
+    await fila("guia9902", 1, "S1", B25, nombred="NUEVA")
+    await correr()
+    await _sql("UPDATE operacion.guias_conflictos SET datos = datos - 'clave_arrastre'")
+    await fila("guia9902", 1, "S1", B25, nombred="NUEVA", borrado=True)
+    await correr()
+    g = (await guias())["S1"]
+    assert (g["f_emi"], g["clave_arrastre"]) == (A25, clave("", "", "VIEJA"))

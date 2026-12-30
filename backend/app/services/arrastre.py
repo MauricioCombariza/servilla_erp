@@ -4,10 +4,11 @@ Mismas reglas y mismo orden que arr_erp.prg (actualizacion_programa/legacy_puent
 la base. Mientras el SCO siga siendo el maestro lo usa únicamente scripts/comparar_arrastre.py.
 
 La historia de cada guía son dos guías anteriores del mismo cliente, documento y nombre:
-- modo "sco": la primera de cada uno de dos períodos FIJOS, como hoy (PERIODOS_FIJOS). Sirve para probar que
-  las reglas quedaron bien pasadas.
+- modo "sco": la primera de cada uno de dos períodos FIJOS, como hoy (PERIODOS_FIJOS), en legacy. Sirve para
+  probar que las reglas quedaron bien pasadas.
 - modo "meses": la última guía de cada uno de los dos meses más recientes en que recibió, anteriores al mes
-  de la orden. Es el que se usará desde el corte (decidido el 2026-12-22).
+  de la orden. Es el que se usará desde el corte (decidido el 2026-12-22). Sale de operacion.guias, que tiene
+  también las guías del ERP, buscando por la clave ciega (cifrado_s6.clave_arrastre).
 
 FoxPro compara con `exact off`: `a = b` es verdadero si `a` empieza por `b`. Los textos llegan del replicador sin
 espacios a los lados, así que aquí se vuelven a rellenar donde el ancho importa.
@@ -22,6 +23,8 @@ from typing import Any, Literal
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
+
+from app.services import cifrado_s6
 
 Modo = Literal["sco", "meses"]
 Llave = tuple[str, str, str]  # no_entidad, identdes, nombred
@@ -46,6 +49,10 @@ PERIODOS_FIJOS: dict[str, tuple[tuple[Tramo, ...], tuple[Tramo, ...]]] = {
 
 class MacroDesconocida(ValueError):
     """tab_est trae una instrucción que no se sabe traducir: no se adivina ni se ejecuta."""
+
+
+class SinClaves(RuntimeError):
+    """Hay guías sin clave_arrastre: su historia no se vería y faltarían devoluciones."""
 
 
 # ── Datos ────────────────────────────────────────────────────────────────────────
@@ -346,34 +353,44 @@ async def _historia_sco(c: Conexion, guias: Sequence[Guia], periodos) -> dict[Ll
     return {k: (viejo.get(k, NADA), reciente.get(k, NADA)) for k in viejo.keys() | reciente.keys()}
 
 
-async def _historia_meses(c: Conexion, guias: Sequence[Guia], f_emi: date) -> dict[Llave, tuple[Anterior, Anterior]]:
-    tablas = [t for t in await c.scalars(text("""
-        SELECT table_name FROM information_schema.tables WHERE table_schema = 'legacy' ORDER BY 1""")) if _TABLA.match(t)]
-    if not tablas:
-        return {}
-    todas = " UNION ALL ".join(f"""
-        SELECT k.e, k.i, k.n, h.f_emi, '{t}' AS tabla, h._recno, {_CAMPOS}
-          FROM k JOIN legacy.{t} h ON {_UNE} WHERE NOT h._borrado AND h.f_emi < :mes""" for t in tablas)
-    filas = await c.execute(text(f"""
-        WITH {_sql_llaves()}, t AS ({todas}),
-        ultimas AS (SELECT DISTINCT ON (e, i, n, date_trunc('month', f_emi)) * FROM t
-                     ORDER BY e, i, n, date_trunc('month', f_emi), f_emi DESC, _recno DESC, tabla DESC),
-        orden AS (SELECT *, row_number() OVER (PARTITION BY e, i, n ORDER BY f_emi DESC) AS puesto FROM ultimas)
-        SELECT * FROM orden WHERE puesto <= 2
-    """), {**_llaves(guias), "mes": f_emi.replace(day=1)})
+async def _historia_meses(c: Conexion, guias: Sequence[Guia], f_emi: date,
+                          llaves: cifrado_s6.Llaves) -> dict[Llave, tuple[Anterior, Anterior]]:
+    if await c.scalar(text("SELECT EXISTS (SELECT 1 FROM operacion.guias WHERE clave_arrastre IS NULL)")):
+        raise SinClaves("Hay guías sin la clave del arrastre: falta correr scripts/llenar_clave_arrastre.py")
+    por_clave = {cifrado_s6.clave_arrastre(llaves, *k): k for k in {g.llave for g in guias}}
+    # Se escogen las dos guías por persona y solo esas se descifran. LATERAL: una búsqueda en el índice por persona.
+    # En un empate va primero la del ERP y después el orden del legado
+    filas = await c.execute(text("""
+        SELECT k.clave, u.puesto, g.f_emi, coalesce(g.retorno, '') AS retorno, coalesce(g.cod_mot, '') AS cod_mot,
+               coalesce(g.ret_esc, '') AS ret_esc, coalesce(g.cod_esc, '') AS cod_esc, coalesce(g.cod_sec, '') AS cod_sec,
+               coalesce(pgp_sym_decrypt(g.dirdes1_c, :llave), '') AS dirdes1,
+               coalesce(pgp_sym_decrypt(g.dir_ori_c, :llave), '') AS dir_ori
+          FROM unnest(CAST(:claves AS bytea[])) AS k(clave)
+          CROSS JOIN LATERAL (
+               SELECT id, row_number() OVER (ORDER BY mes DESC) AS puesto FROM (
+                   SELECT DISTINCT ON (date_trunc('month', h.f_emi)) h.id, date_trunc('month', h.f_emi) AS mes
+                     FROM operacion.guias h
+                    WHERE h.clave_arrastre = k.clave AND h.f_emi < :mes AND h.llave_version = :version
+                    ORDER BY date_trunc('month', h.f_emi) DESC, h.f_emi DESC, h.origen = 'erp' DESC,
+                             h.recno_legacy DESC, h.tabla_legacy DESC, h.id DESC) x
+                ORDER BY mes DESC LIMIT 2) u
+          JOIN operacion.guias g ON g.id = u.id
+    """), {"claves": list(por_clave), "mes": f_emi.replace(day=1), "llave": llaves.cifrado, "version": llaves.version})
     salida: dict[Llave, tuple[Anterior, Anterior]] = {}
     for f in filas:
-        k = (f.e, f.i, f.n)
+        k = por_clave[bytes(f.clave)]
         viejo, reciente = salida.get(k, (NADA, NADA))
         salida[k] = (viejo, _anterior(f)) if f.puesto == 1 else (_anterior(f), reciente)
     return salida
 
 
-async def historia(c: Conexion, guias: Sequence[Guia], *, modo: Modo, historico: str,
-                   f_emi: date) -> dict[Llave, tuple[Anterior, Anterior]]:
-    """(vieja, reciente) por llave: una consulta por período, no una por guía."""
+async def historia(c: Conexion, guias: Sequence[Guia], *, modo: Modo, historico: str, f_emi: date,
+                   llaves: cifrado_s6.Llaves | None = None) -> dict[Llave, tuple[Anterior, Anterior]]:
+    """(vieja, reciente) por llave: una consulta por período, no una por guía. `llaves`: solo en modo "meses"."""
     if modo == "meses":
-        return await _historia_meses(c, guias, f_emi)
+        if llaves is None:
+            raise cifrado_s6.SinLlaves("la historia por meses necesita las llaves S6")
+        return await _historia_meses(c, guias, f_emi, llaves)
     if historico not in PERIODOS_FIJOS:
         raise LookupError(f"no se sabe con qué períodos compara el SCO el histórico {historico}")
     return await _historia_sco(c, guias, PERIODOS_FIJOS[historico])

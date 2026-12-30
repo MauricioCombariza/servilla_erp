@@ -3,7 +3,7 @@
 Sirve para órdenes ingresadas desde el ERP: operacion.ingreso_guias guarda el sector que tenía cada guía ANTES
 del arrastre. Hace dos cosas:
 1. modo "sco" contra lo que quedó en legacy.guiaNNNN: est_his, cod_sec, ruta y dir_num. Prueba las reglas.
-2. modo "meses" (el que se usará desde el corte) contra el modo "sco": cuántas guías cambian.
+2. modo "meses" (el que se usará desde el corte, sobre operacion.guias) contra el modo "sco": cuántas guías cambian.
 
 No escribe nada en la base: la transacción es de solo lectura. Muestra solo secuencias, seriales, sectores,
 rutas y estados; nunca nombre, dirección ni documento.
@@ -26,7 +26,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from app.database import AsyncSessionLocal
-from app.services import arrastre, ingreso_arrastre, ingreso_ordenes
+from app.services import arrastre, cifrado_s6, ingreso_arrastre, ingreso_ordenes
 from app.services import ingreso_reglas as reglas_ingreso
 
 CAMPOS = ("est_his", "cod_sec", "ruta", "dir_num")
@@ -87,7 +87,10 @@ def _antes(f: dict[str, Any], sector: str, destino: str, reglas: arrastre.Reglas
         cod_sec=sector, retorno="p" if aliada else "i", ret_esc="p" if aliada else "i"), destino, reglas)
 
 
-async def comparar(c: AsyncConnection | AsyncSession, orden: int) -> Comparacion:
+async def comparar(c: AsyncConnection | AsyncSession, orden: int,
+                   llaves: cifrado_s6.Llaves | None = None) -> Comparacion:
+    """`llaves`: por defecto, las del servidor."""
+    llaves = llaves or cifrado_s6.cargar()
     o = (await c.execute(text("""
         SELECT id, historico, destino, guias FROM operacion.ingreso_ordenes
          WHERE orden = :n AND anulado_en IS NULL AND NOT rechazada AND NOT prueba ORDER BY id DESC LIMIT 1
@@ -126,7 +129,7 @@ async def comparar(c: AsyncConnection | AsyncSession, orden: int) -> Comparacion
         raise NoSePuede(f"Las guías de la orden {orden} no tienen fecha de emisión")
     salida = {}
     for modo in ("sco", "meses"):
-        h = await arrastre.historia(c, guias, modo=modo, historico=o.historico, f_emi=f_emi)
+        h = await arrastre.historia(c, guias, modo=modo, historico=o.historico, f_emi=f_emi, llaves=llaves)
         salida[modo] = arrastre.orden_completa(guias, h, reglas)
     return Comparacion(len(guias), faltan, salida["sco"], salida["meses"],
                        [{"serial": _v(f, "serial"), **{k: _v(f, k) for k in CAMPOS}} for f in reales],

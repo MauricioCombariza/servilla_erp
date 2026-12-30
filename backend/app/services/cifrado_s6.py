@@ -97,6 +97,27 @@ def indice_ciego(llaves: Llaves, normalizado: str) -> bytes:
     return hmac.new(llaves.indice.encode(), normalizado.encode(), hashlib.sha256).digest()
 
 
+# La misma persona para el arrastre: cliente, documento y nombre, tal como llegan. El prefijo evita que coincida
+# con el índice de la cédula, que usa la misma llave.
+_SEP = "\x1f"
+
+
+def clave_arrastre(llaves: Llaves, no_entidad: str, identdes: str, nombred: str) -> bytes:
+    return indice_ciego(llaves, _SEP.join(("arrastre", no_entidad, identdes, nombred)))
+
+
+def sql_clave_arrastre(no_entidad: str, identdes: str, nombred: str) -> str:
+    """El mismo valor que clave_arrastre, con expresiones de texto. Usa :llave_indice."""
+    partes = " || chr(31) || ".join(f"coalesce({x}, '')" for x in (no_entidad, identdes, nombred))
+    return f"hmac('arrastre' || chr(31) || {partes}, :llave_indice, 'sha256')"
+
+
+def sql_clave_arrastre_cifrada(alias: str) -> str:
+    """Lo mismo, desde una guía ya cifrada. Usa :llave y :llave_indice."""
+    return sql_clave_arrastre(f"{alias}.no_entidad", f"pgp_sym_decrypt({alias}.identdes_c, :llave)",
+                              f"pgp_sym_decrypt({alias}.nombred_c, :llave)")
+
+
 # ── Búsqueda y detalle ───────────────────────────────────────────────────────────
 
 async def buscar_por_cedula(c: AsyncConnection, llaves: Llaves, cedula: str) -> list[str]:

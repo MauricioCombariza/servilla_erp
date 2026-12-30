@@ -91,7 +91,7 @@ CLIENTE = (
 INDICES = tuple(cifrado_s6.INDICES)
 CARGA = [
     "serial", *(n for n in COLUMNAS if n not in CIFRADAS),
-    *(f"{n}_c" for n in CIFRADAS), *(f"{n}_ix" for n in INDICES), "llave_version",
+    *(f"{n}_c" for n in CIFRADAS), *(f"{n}_ix" for n in INDICES), "clave_arrastre", "llave_version",
     "datos_cliente", "tabla_legacy", "recno_legacy", "hash_legacy",
 ]
 _NORMALIZA = {"cedula": cifrado_s6.sql_norm_cedula, "telefono": cifrado_s6.sql_norm_telefono}
@@ -178,6 +178,9 @@ def _select_candidatas(tabla: str, cols: dict[str, str], con_desde: bool) -> str
     cifradas = [reusa(f"{n}_c", cifra(exprs[n])) for n in CIFRADAS]
     indices = [reusa(f"{n}_ix", f"hmac({_NORMALIZA[cifrado_s6.INDICES[n]](exprs[n])}, :llave_indice, 'sha256')")
                for n in INDICES]
+    # Sin `reusa`: la de una guía que todavía no la tiene se calcula aquí
+    clave = f"""CASE WHEN g.clave_arrastre IS NOT NULL THEN g.clave_arrastre WHEN {valido} THEN
+                {cifrado_s6.sql_clave_arrastre(exprs['no_entidad'], exprs['identdes'], exprs['nombred'])} END"""
     cliente = [c for c in CLIENTE if c in cols]
     pares = [
         f"'{c}_c', encode({cifra('l.' + _id(c) + '::text')}, 'base64')" if c in CLIENTE_CIFRADAS
@@ -192,7 +195,7 @@ def _select_candidatas(tabla: str, cols: dict[str, str], con_desde: bool) -> str
         INSERT INTO _cand ({_lista(CARGA)}, valido, cifrada)
         SELECT NULLIF(btrim(l.{_id('serial')}::text), ''),
                {', '.join(exprs[n] for n in COLUMNAS if n not in CIFRADAS)},
-               {', '.join(cifradas)}, {', '.join(indices)}, :version,
+               {', '.join(cifradas)}, {', '.join(indices)}, {clave}, :version,
                {datos}, :tabla, l._recno, l._hash,
                {valido},
                g.id IS NULL AND {valido}
@@ -282,7 +285,7 @@ async def _correr(c: AsyncConnection, res: Resultado, llaves: Llaves) -> None:
 
     if res.tablas:
         res.cifradas = await c.scalar(text("SELECT count(*) FROM _cand WHERE cifrada"))
-        await _aplicar(c, res)
+        await _aplicar(c, res, llaves)
         await c.execute(text("""
             INSERT INTO operacion._etl (tabla, ultima_corrida, visto_hasta, filas, llave_version)
             SELECT t.tabla, :ahora, t.hasta,
@@ -301,7 +304,7 @@ async def _correr(c: AsyncConnection, res: Resultado, llaves: Llaves) -> None:
         "SELECT count(*) FROM operacion.guias_conflictos WHERE motivo = 'sin_serial'"))
 
 
-async def _aplicar(c: AsyncConnection, res: Resultado) -> None:
+async def _aplicar(c: AsyncConnection, res: Resultado, llaves: Llaves) -> None:
     carga = _lista(CARGA)
     misma_origen = "o.tabla_legacy = {a}.tabla_legacy AND o.recno_legacy = {a}.recno_legacy"
     pasos = [
@@ -353,6 +356,13 @@ async def _aplicar(c: AsyncConnection, res: Resultado) -> None:
                                  EXCLUDED.llave_version)
     """))
     res.escritas = r.rowcount
+    # Una versión repetida que se guardó antes de que existiera la clave gana sin traerla
+    await c.execute(text(f"""
+        UPDATE operacion.guias g SET clave_arrastre = {cifrado_s6.sql_clave_arrastre_cifrada('g')}
+          FROM _ganadores w
+         WHERE w.serial = g.serial AND w.clave_arrastre IS NULL AND g.clave_arrastre IS NULL
+           AND g.origen = 'sco' AND g.llave_version = :version
+    """), {"llave": llaves.cifrado, "llave_indice": llaves.indice, "version": llaves.version})
     r = await c.execute(text("""
         DELETE FROM operacion.guias g USING _afectados a
          WHERE g.serial = a.serial AND g.origen = 'sco' AND NOT EXISTS (SELECT 1 FROM _ganadores w WHERE w.serial = g.serial)
