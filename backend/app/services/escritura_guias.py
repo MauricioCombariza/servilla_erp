@@ -44,7 +44,8 @@ class Resultado:
     omitidas: list[str]  # no existen, ya no estaban en el estado esperado o son del SCO durante el piloto
 
 
-def _origenes() -> list[str]:
+def origenes() -> list[str]:
+    """De qué guías puede escribir hoy el ERP. Lanza EscrituraApagada si de ninguna."""
     if settings.escritura_directa == "no":
         raise EscrituraApagada("El ERP todavía no escribe las guías: se hace en el SCO")
     return ["erp"] if settings.escritura_directa == "piloto" else ["erp", "sco"]
@@ -68,7 +69,7 @@ async def cambiar(c: Conexion, seriales: Sequence[str], valores: Mapping[str, st
     """Pone `valores` en las guías que estén en `espera` (campo → valores permitidos, sin espacios; '' = vacío)."""
     if not valores or not (valores.keys() | espera.keys()) <= CAMPOS.keys():
         raise ValueError(f"campos no válidos: {sorted((valores.keys() | espera.keys()) - CAMPOS.keys())}")
-    origenes, seriales = _origenes(), _unicos(seriales)
+    permitidos, seriales = origenes(), _unicos(seriales)
     grupo = await _grupo(c)
     # La condición se vuelve a mirar al obtener el bloqueo: si otra persona la movió mientras tanto, no entra.
     # ORDER BY: dos planillas a la vez bloquean en el mismo orden y no se traban entre sí.
@@ -84,7 +85,7 @@ async def cambiar(c: Conexion, seriales: Sequence[str], valores: Mapping[str, st
               FROM a WHERE g.id = a.id RETURNING g.serial, a.antes, {_estado('g', valores)} AS despues)
         INSERT INTO operacion.movimientos_guia (serial, tipo, antes, despues, planilla, lote, usuario_id, grupo)
         SELECT serial, :tipo, antes, despues, :planilla, :lote, :u, :g FROM u RETURNING serial
-    """), {"s": seriales, "o": origenes, "tipo": tipo, "planilla": planilla, "lote": lote, "u": usuario_id,
+    """), {"s": seriales, "o": permitidos, "tipo": tipo, "planilla": planilla, "lote": lote, "u": usuario_id,
            "g": grupo, **{f"e_{x}": sorted(v) for x, v in espera.items()},
            **{f"v_{x}": v for x, v in valores.items()}}))
     return Resultado(grupo, [s for s in seriales if s in aplicadas], [s for s in seriales if s not in aplicadas])
@@ -93,7 +94,7 @@ async def cambiar(c: Conexion, seriales: Sequence[str], valores: Mapping[str, st
 async def deshacer(c: Conexion, grupo: int, *, usuario_id: int | None,
                    seriales: Sequence[str] | None = None) -> Resultado:
     """Devuelve las guías del grupo (o solo `seriales`) a como estaban. Las que cambiaron después se omiten."""
-    origenes = _origenes()
+    permitidos = origenes()
     pedidas = _unicos(seriales) if seriales is not None else list(await c.scalars(text("""
         SELECT serial FROM operacion.movimientos_guia
          WHERE grupo = :g AND tipo <> 'deshacer' AND deshecho_en IS NULL ORDER BY id"""), {"g": grupo}))
@@ -114,5 +115,5 @@ async def deshacer(c: Conexion, grupo: int, *, usuario_id: int | None,
                 FROM u WHERE m.id = u.mov)
         INSERT INTO operacion.movimientos_guia (serial, tipo, antes, despues, planilla, lote, usuario_id, grupo)
         SELECT serial, 'deshacer', despues, antes, planilla, lote, :u, :n FROM u RETURNING serial
-    """), {"g": grupo, "n": nuevo, "s": pedidas, "o": origenes, "u": usuario_id}))
+    """), {"g": grupo, "n": nuevo, "s": pedidas, "o": permitidos, "u": usuario_id}))
     return Resultado(nuevo, [s for s in pedidas if s in aplicadas], [s for s in pedidas if s not in aplicadas])

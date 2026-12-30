@@ -22,13 +22,23 @@ export const EN_CURSO: EnvioLleva["estado"][] = ["en_cola", "en_sco"];
 /**
  * Opción 4 del menú `plan` del SCO ("Planilla-LLevas Operadores", plan_fis.prg), solo consulta:
  * con el operador y los sectores muestra qué guías de cajonera se llevaría, con los homólogos
- * de sec_uni. La planilla se sigue generando en el SCO.
+ * de sec_uni. La planilla la escribe el SCO o, con ESCRITURA_DIRECTA, el ERP.
  */
 export function PlanillaLlevaSection() {
   const [codMen, setCodMen] = useState("");
   const [sectores, setSectores] = useState("");
   const [ordenes, setOrdenes] = useState("");
+  const [piloto, setPiloto] = useState(false);
   const [quitados, setQuitados] = useState<Set<string>>(new Set());
+
+  const aplicador = useQuery({
+    queryKey: ["lleva-aplicador"],
+    queryFn: () => gestionesApi.aplicadorLleva().then((r) => r.data),
+    refetchInterval: 30_000,
+  });
+  const modo = aplicador.data?.directa ?? "no";
+  const pedirDirecta = modo === "piloto" && piloto;
+  const directa = modo === "si" || pedirDirecta;
 
   const consulta = useMutation({
     mutationFn: () =>
@@ -37,6 +47,7 @@ export function PlanillaLlevaSection() {
           cod_men: codMen.trim(),
           sectores: [sectores],
           ordenes: lista(ordenes),
+          directa: pedirDirecta,
         })
         .then((r) => r.data),
     onSuccess: () => setQuitados(new Set()),
@@ -49,11 +60,6 @@ export function PlanillaLlevaSection() {
     // mientras haya planillas en camino se refresca seguido
     refetchInterval: (q) => (q.state.data?.some((e) => EN_CURSO.includes(e.estado)) ? 10_000 : 60_000),
   });
-  const aplicador = useQuery({
-    queryKey: ["lleva-aplicador"],
-    queryFn: () => gestionesApi.aplicadorLleva().then((r) => r.data),
-    refetchInterval: 30_000,
-  });
   const enviar = useMutation({
     mutationFn: () =>
       gestionesApi
@@ -62,6 +68,7 @@ export function PlanillaLlevaSection() {
           sectores: [sectores],
           ordenes: lista(ordenes),
           quitar: [...quitados],
+          directa: pedirDirecta,
         })
         .then((r) => r.data),
     onSuccess: () => {
@@ -96,7 +103,7 @@ export function PlanillaLlevaSection() {
     <div className="bg-white rounded-xl border border-gray-200 p-4 mb-4">
       <h2 className="text-sm font-semibold text-gray-800 mb-1 flex items-center gap-2">
         <Truck size={16} /> Planilla-lleva
-        {aplicador.data && (
+        {aplicador.data && modo !== "si" && (
           <span
             className={`ml-auto text-[11px] font-normal px-2 py-0.5 rounded-full ${aplicador.data.activo ? "bg-green-100 text-green-800" : "bg-red-100 text-red-700"}`}
             title={aplicador.data.valor ? `Último latido del SCO: ${aplicador.data.valor}` : "Sin latido"}
@@ -112,8 +119,9 @@ export function PlanillaLlevaSection() {
         abre el rango; los sectores con letras van con su nombre (<span className="font-mono">V15</span> trae
         todos sus subsectores, <span className="font-mono">V15, 12</span> solo ese; <span className="font-mono">_SANTAN</span>).
         Si un sector de Bogotá va seguido de un número, ese número se toma como su subsector: sepárelos con{" "}
-        <span className="font-mono">;</span>. <b>Crear planilla</b> la manda
-        al SCO, que la aplica como la opción 4 y le pone el número; en uno o dos minutos aparece abajo.
+        <span className="font-mono">;</span>. {directa
+          ? <><b>Crear planilla</b> la deja lista de una vez, con su número.</>
+          : <><b>Crear planilla</b> la manda al SCO, que la aplica como la opción 4 y le pone el número; en uno o dos minutos aparece abajo.</>}
       </p>
       <form
         onSubmit={(e) => { e.preventDefault(); consulta.mutate(); }}
@@ -150,9 +158,17 @@ export function PlanillaLlevaSection() {
         </button>
       </form>
 
+      {modo === "piloto" && (
+        <label className="flex items-center gap-2 text-sm mb-3">
+          <input type="checkbox" checked={piloto} disabled={enviar.isPending || consulta.isPending}
+            onChange={(e) => { setPiloto(e.target.checked); consulta.reset(); }} />
+          Planilla directa en el ERP (piloto): solo las órdenes ingresadas directo
+        </label>
+      )}
+
       {consulta.isError && (
         <p className="text-sm text-red-600">
-          {status?.status === 503 ? status.data?.detail : "Error al consultar la vista previa."}
+          {status?.status === 503 || status?.status === 409 ? status.data?.detail : "Error al consultar la vista previa."}
         </p>
       )}
 
@@ -168,6 +184,12 @@ export function PlanillaLlevaSection() {
               <span>ANT trajo: {data.sectores_ant.join(" · ")}</span>
             )}
           </div>
+          {data.otras_guias > 0 && (
+            <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mb-2">
+              En estos sectores hay otras {data.otras_guias.toLocaleString()} guías {directa ? "del SCO" : "ingresadas directo en el ERP"}: van
+              en otra planilla.
+            </p>
+          )}
           {(data.descartados.length > 0 || data.sin_homologos.length > 0) && (
             <div className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mb-2">
               {data.descartados.length > 0 && (
@@ -263,7 +285,7 @@ export function PlanillaLlevaSection() {
                 >
                   <Send size={14} /> {enviar.isPending ? "Creando…" : `Crear planilla (${totalLlevar.toLocaleString()} guías)`}
                 </button>
-                {aplicador.data && !aplicador.data.activo && (
+                {aplicador.data && !directa && !aplicador.data.activo && (
                   <span className="text-xs text-red-600">
                     El aplicador del SCO está detenido: la planilla quedará en cola hasta que arranque.
                   </span>
@@ -322,6 +344,16 @@ export function PlanillaLlevaSection() {
                         </button>
                       ) : (
                         <>
+                          {e.directo && e.estado === "aplicado" && (
+                            <button
+                              type="button"
+                              disabled={anular.isPending}
+                              onClick={() => { if (confirm(`¿Deshacer la planilla ${e.planilla}? Sus guías vuelven a cajonera.`)) anular.mutate(e.id); }}
+                              className="mr-2 text-red-600 hover:underline disabled:opacity-50"
+                            >
+                              Deshacer
+                            </button>
+                          )}
                           {e.omitidas ? `${e.omitidas} omitidas (ya no estaban en cajonera). ` : ""}
                           {e.estado !== "aplicado" ? e.mensaje : ""}
                         </>
@@ -332,10 +364,10 @@ export function PlanillaLlevaSection() {
               </tbody>
             </table>
           </div>
-          <p className="text-[11px] text-gray-400 mt-2">
+          {modo !== "si" && <p className="text-[11px] text-gray-400 mt-2">
             En cola → el replicador la sube al SCO (unos 30 s) → el SCO la aplica y le pone el número (unos 20 s).
             Las guías que alguien movió mientras tanto se omiten.
-          </p>
+          </p>}
         </div>
       )}
     </div>

@@ -73,7 +73,7 @@ export function Historial() {
                   {x.propuestas > 0 && x.estado !== "anulada" && (
                     <button type="button" aria-expanded={abierta === x.id} onClick={() => setAbierta(abierta === x.id ? null : x.id)}
                       className={`ml-1 whitespace-nowrap underline ${x.por_revisar > 0 ? "font-semibold text-amber-800" : "text-blue-700"}`}>
-                      {x.por_revisar > 0 ? `Revisar ${x.por_revisar.toLocaleString("es-CO")} devoluciones` : "Ver devoluciones"}
+                      {x.por_revisar > 0 ? `Revisar ${x.por_revisar.toLocaleString("es-CO")} ${x.por_revisar === 1 ? "devolución" : "devoluciones"}` : "Ver devoluciones"}
                     </button>
                   )}
                 </td>

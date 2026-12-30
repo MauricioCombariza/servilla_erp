@@ -12,10 +12,8 @@ Hace la parte de consulta de plan_fis.prg, sin escribir nada:
    empieza por cada homólogo (los primeros 6 caracteres, como `subs(cod_sec,1,6)`) y las cuenta
    por cod_sec, como `tota on cod_sec`.
 
-La planilla se sigue generando en el SCO (plan → 4) con esos mismos sectores: el SCO es todavía
-el maestro de la cajonera y de las planillas. Este módulo solo deja ver antes qué se va a llevar
-cada operador. Cuando el ERP sea el maestro (Ola 2, ver
-actualizacion_programa/docs/diseno_ola2_planillas.md), aquí va la generación.
+La planilla la escribe el SCO por el puente (crear_envio) o, con ESCRITURA_DIRECTA, el ERP
+(crear_directa). Nunca se mezclan: en el piloto una planilla lleva solo guías del ERP o solo del SCO.
 
 Diferencias con plan_fis al digitar (2026-12-11): `103-107` abre el rango del 103 al 107, y los
 sectores con letras ya no se descartan: los de Bogotá (`V15`, `V15, 12`, `A 1, 2`) y los de nombre
@@ -36,10 +34,15 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from typing import Literal
 
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
+
+from app.config import settings
+from app.services import escritura_guias, numeracion
+from app.services.ingreso_ordenes import ahora
 
 
 class SectorLleva(BaseModel):
@@ -76,6 +79,7 @@ class VistaPreviaLleva(BaseModel):
     sectores: list[SectorLleva]
     total_guias: int
     detalle_sectores: list[DetalleSector] = []
+    otras_guias: int = 0  # de estos sectores, las que van en la otra clase de planilla (directa o por el SCO)
 
 
 class SinTabla(Exception):
@@ -98,10 +102,11 @@ _SQL_HOMOLOGOS = text("""
 #   2026-12-11: 179 de 511 guías omitidas en el SCO porque ya estaban en la planilla 111722).
 # `_visto_en` lleva el reloj del PC del replicador y `leido_en` el de Postgres: 2 min de margen.
 # Un RECHAZADO no escribió nada en el SCO: sus guías se liberan apenas llega.
+# Una planilla directa ya cambió la guía al crearse: no hay nada que esperar.
 _EN_OTRO_ENVIO = """
        EXISTS (
            SELECT 1 FROM operacion.lleva_envio_guias eg
-             JOIN operacion.lleva_envios e ON e.id = eg.envio_id AND e.anulado_en IS NULL
+             JOIN operacion.lleva_envios e ON e.id = eg.envio_id AND e.anulado_en IS NULL AND NOT e.directo
              LEFT JOIN puente.lleva_resultado r ON r.id = e.id
             WHERE eg.serial = btrim(g.serial)
               AND (r.id IS NULL
@@ -112,13 +117,13 @@ _EN_OTRO_ENVIO = """
 """
 
 _SQL_GUIAS = text(f"""
-    SELECT btrim(g.cod_sec) AS cod_sec, btrim(g.orden) AS orden, count(*) AS n
+    SELECT btrim(g.cod_sec) AS cod_sec, btrim(g.orden) AS orden, g.origen, count(*) AS n
       FROM operacion.guias g
      WHERE btrim(g.retorno) = 'j' AND btrim(g.ret_esc) = 'i'
        AND btrim(g.cod_sec) LIKE ANY(:patrones)
        AND (cardinality(CAST(:ordenes AS text[])) = 0 OR btrim(g.orden) = ANY(:ordenes))
        AND NOT {_EN_OTRO_ENVIO}
-     GROUP BY 1, 2
+     GROUP BY 1, 2, 3
 """)
 
 _SQL_J_ESCANEADAS = text("""
@@ -255,9 +260,19 @@ def _like(prefijo: str) -> str:
     return re.sub(r"([\\%_])", r"\\\1", prefijo[:6]) + "%"
 
 
+def es_directa(pedida: bool) -> bool:
+    """Si la planilla la escribe el ERP. En el piloto se pide; desde el corte, todas."""
+    modo = settings.escritura_directa
+    if pedida and modo == "no":
+        raise escritura_guias.EscrituraApagada("La planilla directa en el ERP no está encendida")
+    return modo == "si" or pedida
+
+
 async def vista_previa(
     conn: AsyncConnection, cod_men: str, sectores: list[str], ordenes: list[str] | None = None,
+    directa: bool = False,
 ) -> VistaPreviaLleva:
+    origenes = escritura_guias.origenes() if es_directa(directa) else ["sco"]
     cod = (cod_men or "").strip()
     sectores = separar_sectores(sectores)
     ant: list[str] = []
@@ -303,10 +318,14 @@ async def vista_previa(
         for c in cs:
             exactos.setdefault(c, n)
 
+    otras = 0
     por_sec: dict[str, dict] = defaultdict(lambda: {"guias": 0, "ordenes": set()})
     patrones = sorted({_like(h) for h in origen} | {re.sub(r"([\\%_])", r"\\\1", c) for c in exactos})
     if patrones:
         for f in await conn.execute(_SQL_GUIAS, {"patrones": patrones, "ordenes": ords}):
+            if f.origen not in origenes:
+                otras += f.n
+                continue
             d = por_sec[f.cod_sec]
             d["guias"] += f.n
             d["ordenes"].add(f.orden)
@@ -342,7 +361,7 @@ async def vista_previa(
     return VistaPreviaLleva(
         cod_men=cod, operador=operador, sectores_ant=ant, sectores_digitados=[*validos, *por_nombre], descartados=descartados,
         sin_homologos=sin_homologos, homologos=homologos, sectores=filas_sec,
-        total_guias=sum(s.guias for s in filas_sec), detalle_sectores=detalle,
+        total_guias=sum(s.guias for s in filas_sec), detalle_sectores=detalle, otras_guias=otras,
     )
 
 
@@ -378,12 +397,14 @@ class EnvioLleva(BaseModel):
     mensaje: str | None = None
     entregado_en: str | None = None
     resuelto_en: str | None = None
+    directo: bool = False     # la escribió el ERP
 
 
 class EstadoAplicador(BaseModel):
     activo: bool
     visto_en: str | None      # última vez que cambió el latido
     valor: str | None         # fecha y hora que escribió el SCO
+    directa: Literal["no", "piloto", "si"] = "no"  # ESCRITURA_DIRECTA
 
 
 class EnvioVacio(Exception):
@@ -392,6 +413,10 @@ class EnvioVacio(Exception):
 
 class EnvioYaEnSco(Exception):
     """El envío ya se subió al SCO: no se puede anular desde el ERP."""
+
+
+class NoSePuede(ValueError):
+    """El mensaje se muestra tal cual en pantalla."""
 
 
 _SQL_GUIAS_ENVIO = text(f"""
@@ -446,10 +471,81 @@ async def crear_envio(
     return (await listar_envios(conn, envio_id=eid))[0]
 
 
+# FOR UPDATE antes de pedir el número: si otra persona se llevó las guías mientras tanto, no se gasta
+_SQL_GUIAS_DIRECTA = text(f"""
+    SELECT btrim(g.serial) AS serial, coalesce(substr(g.tabla_legacy, 5), '') AS periodo,
+           btrim(g.cod_sec) AS cod_sec, btrim(g.orden) AS orden
+      FROM operacion.guias g
+     WHERE btrim(g.retorno) = 'j' AND btrim(g.ret_esc) = 'i' AND g.origen = ANY(CAST(:origenes AS text[]))
+       AND btrim(g.cod_sec) = ANY(:secs)
+       AND (cardinality(CAST(:ordenes AS text[])) = 0 OR btrim(g.orden) = ANY(:ordenes))
+       AND NOT {_EN_OTRO_ENVIO}
+     ORDER BY g.id FOR UPDATE
+""")
+
+
+async def _operador(conn: AsyncConnection, cod: str) -> bool:
+    if (await conn.execute(_SQL_OPERADOR, {"c": cod})).first():
+        return True
+    return bool(await conn.scalar(text("SELECT to_regclass('legacy.cod_men') IS NOT NULL"))) and bool(
+        await conn.scalar(text("""SELECT EXISTS (SELECT 1 FROM legacy.cod_men
+                                   WHERE NOT _borrado AND btrim(cod_men) = :c)"""), {"c": cod}))
+
+
+async def crear_directa(
+    conn: AsyncConnection, cod_men: str, sectores: list[str], ordenes: list[str] | None,
+    quitar: list[str] | None, usuario_id: int | None,
+) -> tuple[EnvioLleva, list[str]]:
+    """La planilla-lleva escrita por el ERP, como plan_erp.prg: 'j' → 'l', motivo 75, con el número de su propia
+    serie. Devuelve también los seriales, para gestion_guias."""
+    cod = (cod_men or "").strip().upper()
+    cod = cod.zfill(ANCHO_COD_MEN) if cod.isdigit() else cod
+    if not await _operador(conn, cod):
+        raise NoSePuede(f"El operador {cod} no existe")
+    sectores = separar_sectores(sectores)
+    vp = await vista_previa(conn, cod, sectores, ordenes, directa=True)
+    quitados = sorted({(q or "").strip() for q in (quitar or []) if (q or "").strip()})
+    secs = [s.cod_sec for s in vp.sectores if s.cod_sec not in quitados]
+    ords = sorted({o.strip() for o in (ordenes or []) if o and o.strip()})
+    filas = (await conn.execute(_SQL_GUIAS_DIRECTA, {
+        "secs": secs, "ordenes": ords, "origenes": escritura_guias.origenes()})).all() if secs else []
+    if not filas:
+        raise EnvioVacio
+    planilla = str(await numeracion.tomar_planilla(conn))
+    r = await escritura_guias.cambiar(
+        conn, [f.serial for f in filas],
+        {"retorno": "l", "cod_mot": "75", "motivo": "Lleva Mensajero", "planilla": planilla, "cod_men": cod,
+         "f_lleva": ahora().date()},
+        tipo="lleva", espera={"retorno": ["j"], "ret_esc": ["i"]}, usuario_id=usuario_id, planilla=planilla)
+    eid = await conn.scalar(text("""
+        INSERT INTO operacion.lleva_envios (cod_men, sectores, quitados, ordenes, guias, creado_por, directo, planilla,
+                                            aplicadas, omitidas, grupo)
+        VALUES (:c, :s, :q, :o, :n, :u, true, :p, :a, :om, :g) RETURNING id
+    """), {"c": cod, "s": sectores, "q": quitados, "o": ords, "n": len(filas), "u": usuario_id, "p": planilla,
+           "a": len(r.aplicadas), "om": len(r.omitidas), "g": r.grupo})
+    await conn.execute(text("""
+        INSERT INTO operacion.lleva_envio_guias (envio_id, serial, periodo, cod_sec, orden)
+        SELECT :e, * FROM unnest(CAST(:se AS text[]), CAST(:pe AS text[]), CAST(:cs AS text[]), CAST(:od AS text[]))
+    """), {"e": eid, "se": [f.serial for f in filas], "pe": [f.periodo for f in filas],
+           "cs": [f.cod_sec for f in filas], "od": [f.orden for f in filas]})
+    return (await listar_envios(conn, envio_id=eid))[0], r.aplicadas
+
+
+async def _deshacer_directa(conn: AsyncConnection, envio_id: int, grupo: int, usuario_id: int | None) -> list[str]:
+    """Devuelve la planilla completa a cajonera. Si alguna guía ya se escaneó o cambió, no devuelve ninguna."""
+    movidas = await conn.scalar(text("""
+        SELECT count(*) FROM operacion.lleva_envio_guias eg JOIN operacion.guias g ON g.serial = eg.serial
+         WHERE eg.envio_id = :i AND btrim(coalesce(g.ret_esc, '')) <> 'i'"""), {"i": envio_id})
+    r = await escritura_guias.deshacer(conn, grupo, usuario_id=usuario_id)
+    if movidas or r.omitidas:  # quien llama hace rollback
+        raise NoSePuede("La planilla ya tiene guías escaneadas o cambiadas: no se puede deshacer")
+    return r.aplicadas
+
+
 _SQL_ENVIOS = text("""
     SELECT e.id, e.cod_men, e.sectores, e.quitados, e.guias, e.creado_en, e.anulado_en,
            (SELECT nombre_completo FROM personal p WHERE p.codigo = e.cod_men LIMIT 1) AS operador,
-           s.entregado_en, r.linea, r.leido_en
+           s.entregado_en, r.linea, r.leido_en, e.directo, e.planilla, e.aplicadas, e.omitidas
       FROM operacion.lleva_envios e
       LEFT JOIN puente.lleva_salida s ON s.id = e.id
       LEFT JOIN puente.lleva_resultado r ON r.id = e.id
@@ -478,6 +574,8 @@ async def listar_envios(conn: AsyncConnection, envio_id: int | None = None, limi
         planilla = aplicadas = omitidas = mensaje = None
         if f.anulado_en is not None:
             estado = "anulado"
+        elif f.directo:
+            estado, planilla, aplicadas, omitidas = "aplicado", f.planilla, f.aplicadas, f.omitidas
         elif f.linea is not None:
             estado, planilla, aplicadas, omitidas, mensaje = leer_resultado(f.linea)
         elif f.entregado_en is not None:
@@ -489,26 +587,31 @@ async def listar_envios(conn: AsyncConnection, envio_id: int | None = None, limi
             quitados=list(f.quitados), guias=f.guias, creado_en=f.creado_en.isoformat(), estado=estado,
             planilla=planilla, aplicadas=aplicadas, omitidas=omitidas, mensaje=mensaje,
             entregado_en=f.entregado_en.isoformat() if f.entregado_en else None,
-            resuelto_en=f.leido_en.isoformat() if f.leido_en else None,
+            resuelto_en=f.leido_en.isoformat() if f.leido_en else None, directo=f.directo,
         ))
     return out
 
 
-async def anular_envio(conn: AsyncConnection, envio_id: int) -> bool:
-    """Solo si el replicador todavía no lo subió al SCO (si ya está allá, el aplicador lo toma)."""
+async def anular_envio(conn: AsyncConnection, envio_id: int, usuario_id: int | None = None) -> list[str] | None:
+    """Por el puente, solo si el replicador todavía no lo subió al SCO (si ya está allá, el aplicador lo toma). Una
+    planilla directa se deshace. Devuelve las guías que cambiaron, o None si no existe o ya estaba anulado."""
     e = (await conn.execute(text("""
-        SELECT e.anulado_en, s.entregado_en FROM operacion.lleva_envios e
+        SELECT e.anulado_en, e.directo, e.grupo, s.entregado_en FROM operacion.lleva_envios e
           LEFT JOIN puente.lleva_salida s ON s.id = e.id WHERE e.id = :i FOR UPDATE OF e
     """), {"i": envio_id})).first()
     if e is None or e.anulado_en is not None:
-        return False
+        return None
+    if e.directo:
+        seriales = await _deshacer_directa(conn, envio_id, e.grupo, usuario_id)
+        await conn.execute(text("UPDATE operacion.lleva_envios SET anulado_en = now() WHERE id = :i"), {"i": envio_id})
+        return seriales
     borrado = (await conn.execute(text(
         "DELETE FROM puente.lleva_salida WHERE id = :i AND entregado_en IS NULL"), {"i": envio_id})).rowcount
     if not borrado:
         raise EnvioYaEnSco
     await conn.execute(text("UPDATE operacion.lleva_envios SET anulado_en = now() WHERE id = :i"),
                        {"i": envio_id})
-    return True
+    return []
 
 
 async def estado_aplicador(conn: AsyncConnection) -> EstadoAplicador:
@@ -517,5 +620,6 @@ async def estado_aplicador(conn: AsyncConnection) -> EstadoAplicador:
           FROM puente.latido WHERE clave = 'aplicador_lleva'
     """), {"max": LATIDO_MAX_SEGUNDOS})).first()
     if f is None:
-        return EstadoAplicador(activo=False, visto_en=None, valor=None)
-    return EstadoAplicador(activo=bool(f.activo), visto_en=f.visto_en.isoformat(), valor=f.valor)
+        return EstadoAplicador(activo=False, visto_en=None, valor=None, directa=settings.escritura_directa)
+    return EstadoAplicador(activo=bool(f.activo), visto_en=f.visto_en.isoformat(), valor=f.valor,
+                           directa=settings.escritura_directa)

@@ -35,6 +35,7 @@ import { PendientesEntregaPage } from "@/pages/pendientes-entrega/PendientesEntr
 import { PaquetesEstancadosPage } from "@/pages/paquetes-estancados/PaquetesEstancadosPage";
 import { TiempoEntregaPage } from "@/pages/tiempo-entrega/TiempoEntregaPage";
 import { ConsultaOrdenesPage } from "@/pages/consulta-ordenes/ConsultaOrdenesPage";
+import { CajoneraPage } from "@/pages/cajonera/CajoneraPage";
 import { IngresoOrdenesPage } from "@/pages/ingreso-ordenes/IngresoOrdenesPage";
 import { DevolucionesPage } from "@/pages/devoluciones/DevolucionesPage";
 import { EscaneoDevolucionesPage } from "@/pages/devoluciones/EscaneoDevolucionesPage";
@@ -199,6 +200,7 @@ export default function App() {
             <Route path="/pendientes-entrega" element={<PageGuard pageKey="pendientes_entrega"><PendientesEntregaPage /></PageGuard>} />
             <Route path="/paquetes-estancados" element={<PageGuard pageKey="paquetes_estancados"><PaquetesEstancadosPage /></PageGuard>} />
             <Route path="/tiempo-entrega" element={<PageGuard pageKey="tiempo_entrega"><TiempoEntregaPage /></PageGuard>} />
+            <Route path="/cajonera" element={<PageGuard pageKey="cajonera"><CajoneraPage /></PageGuard>} />
             <Route path="/ingreso-ordenes" element={<PageGuard pageKey="ingreso_ordenes"><IngresoOrdenesPage /></PageGuard>} />
             <Route path="/consulta-ordenes" element={<PageGuard pageKey="consulta_ordenes"><ConsultaOrdenesPage /></PageGuard>} />
             <Route path="/seguimiento" element={<PageGuard pageKey="seguimiento_tareas"><Suspense fallback={<p className="p-6 text-sm text-gray-500">Cargando...</p>}><SeguimientoPage /></Suspense></PageGuard>} />

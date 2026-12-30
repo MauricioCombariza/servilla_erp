@@ -38,7 +38,10 @@ from app.schemas.gestiones import (
 )
 from app.services import cifrado_s6, planilla_ciudad_crear, planilla_ciudad_ordenes, planilla_ciudades
 from app.services.correo_envio import CorreoNoConfigurado
+from app.services.escritura_guias import EscrituraApagada
 from app.services.excel_utils import XLSX_MEDIA_TYPE
+from app.services.gestion_guias import despues_de_escribir
+from app.services.numeracion import SerieAgotada, SinContador
 from app.services.pendientes_entrega_service import Acceso
 from app.services.planilla_estadisticas import EstadisticasPlanilla, estadisticas
 from app.services.planilla_lleva import (
@@ -49,11 +52,14 @@ from app.services.planilla_lleva import (
     SinTabla,
     VistaPreviaLleva,
     anular_envio,
+    crear_directa,
     crear_envio,
+    es_directa,
     estado_aplicador,
     listar_envios,
     vista_previa,
 )
+from app.services.planilla_lleva import NoSePuede as LlevaNoSePuede
 from app.services.planillas_guias import resumen_sco
 from app.services.planillas_service import (
     bloquear_planilla,
@@ -181,6 +187,7 @@ class VistaPreviaLlevaRequest(BaseModel):
     cod_men: str = Field(..., min_length=1, max_length=4)
     sectores: list[str] = Field(..., min_length=1, max_length=200)
     ordenes: list[str] = Field(default_factory=list, max_length=200)
+    directa: bool = False  # piloto: solo las guías que están en el ERP
 
 
 @router.post("/planillas/lleva/vista-previa", response_model=VistaPreviaLleva)
@@ -190,9 +197,11 @@ async def post_vista_previa_lleva(
     _=_auth,
 ):
     """Opción 4 del menú `plan` del SCO, solo consulta: qué guías de cajonera se llevaría el
-    operador con esos sectores (homólogos de sec_uni). La planilla se genera en el SCO."""
+    operador con esos sectores (homólogos de sec_uni)."""
     try:
-        return await vista_previa(await db.connection(), body.cod_men, body.sectores, body.ordenes)
+        return await vista_previa(await db.connection(), body.cod_men, body.sectores, body.ordenes, body.directa)
+    except EscrituraApagada as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except SinTabla as e:
         raise HTTPException(status_code=503, detail=f"La tabla {e} del SCO no está replicada")
 
@@ -208,15 +217,26 @@ async def post_envio_lleva(
     user=_auth,
 ):
     """Crea la planilla-lleva por el puente automático: guarda el envío; el replicador lo sube al SCO
-    y plan_erp.prg lo aplica como la opción 4 (el SCO pone el número). El ERP no escribe en el SCO."""
+    y plan_erp.prg lo aplica como la opción 4 (el SCO pone el número). El ERP no escribe en el SCO.
+
+    Con ESCRITURA_DIRECTA la escribe el ERP y queda aplicada de una vez."""
+    seriales: list[str] = []
+    datos = (body.cod_men, body.sectores, body.ordenes, body.quitar, user.get("id"))
     try:
-        envio = await crear_envio(await db.connection(), body.cod_men, body.sectores, body.ordenes,
-                                  body.quitar, user.get("id"))
+        if es_directa(body.directa):
+            envio, seriales = await crear_directa(await db.connection(), *datos)
+        else:
+            envio = await crear_envio(await db.connection(), *datos)
+    except (EscrituraApagada, SinContador, SerieAgotada) as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except LlevaNoSePuede as e:
+        raise HTTPException(status_code=422, detail=str(e))
     except SinTabla as e:
         raise HTTPException(status_code=503, detail=f"La tabla {e} del SCO no está replicada")
     except EnvioVacio:
         raise HTTPException(status_code=422, detail="No hay guías en cajonera para enviar")
     await db.commit()
+    await despues_de_escribir(seriales)
     return envio
 
 
@@ -232,14 +252,18 @@ async def get_aplicador_lleva(db: AsyncSession = Depends(get_db), _=_auth):
 
 
 @router.post("/planillas/lleva/envios/{envio_id}/anular", status_code=204)
-async def post_anular_envio_lleva(envio_id: int, db: AsyncSession = Depends(get_db), _=_auth):
+async def post_anular_envio_lleva(envio_id: int, db: AsyncSession = Depends(get_db), user=_auth):
     try:
-        anulado = await anular_envio(await db.connection(), envio_id)
+        seriales = await anular_envio(await db.connection(), envio_id, user.get("id"))
+    except (LlevaNoSePuede, EscrituraApagada) as e:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail=str(e))
     except EnvioYaEnSco:
         raise HTTPException(status_code=409, detail="El envío ya está en el SCO: lo aplica el SCO")
-    if not anulado:
+    if seriales is None:
         raise HTTPException(status_code=404, detail="Envío no encontrado o ya anulado")
     await db.commit()
+    await despues_de_escribir(seriales)
 
 
 # ── Planillas de ciudades: creación por el puente al SCO (menú `plan` → 1 → Lotes) ───
