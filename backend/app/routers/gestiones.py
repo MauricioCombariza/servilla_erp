@@ -359,11 +359,12 @@ async def get_planillas_ciudades(fecha: date = Query(...), db: AsyncSession = De
 
 @router.get("/planillas/ciudades/{planilla}/excel")
 async def get_excel_planilla_ciudad(
-    planilla: str, request: Request, db: AsyncSession = Depends(get_db), user=_ciudades,
+    planilla: str, request: Request, fecha_envio: date | None = Query(None),
+    db: AsyncSession = Depends(get_db), user=_ciudades,
 ):
     try:
         nombre, contenido = await planilla_ciudades.excel(
-            db, planilla, _acceso_ciudades(request, user, "excel", planilla))
+            db, planilla, _acceso_ciudades(request, user, "excel", planilla), fecha_envio)
     except planilla_ciudades.SinPlanilla:
         raise HTTPException(status_code=404, detail="No es una planilla de ciudades")
     except cifrado_s6.SinLlaves:
@@ -375,6 +376,7 @@ async def get_excel_planilla_ciudad(
 class EnviarCiudadesRequest(BaseModel):
     planillas: list[str] = Field(..., min_length=1, max_length=100)
     reenviar: bool = False
+    fecha_envio: date | None = None   # la que ve el courier; sin ella, la de creación de cada planilla
 
 
 @router.post("/planillas/ciudades/enviar", response_model=planilla_ciudades.ResultadoEnvio)
@@ -384,7 +386,8 @@ async def post_enviar_planillas_ciudades(
     try:
         return await planilla_ciudades.enviar(
             db, body.planillas, body.reenviar,
-            _acceso_ciudades(request, user, "envio_correo", ", ".join(body.planillas)))
+            _acceso_ciudades(request, user, "envio_correo", ", ".join(body.planillas)),
+            body.fecha_envio)
     except cifrado_s6.SinLlaves:
         raise HTTPException(status_code=503, detail=_SIN_LLAVES)
     except CorreoNoConfigurado as exc:

@@ -191,6 +191,8 @@ export interface PlanillaCiudad {
   destinatarios: string[];
   enviada_en: string | null;
   enviada_a: string | null;
+  /** Fecha que llevaba ese envío. null: la de creación. */
+  enviada_con_fecha: string | null;
 }
 
 /** Ficha de cajonera (FIS): un sector de una orden, listo para planillar. */
@@ -281,11 +283,11 @@ export const gestionesApi = {
   planillasCiudades: (fecha: string) =>
     api.get<{ configurado: boolean; planillas: PlanillaCiudad[] }>("/gestiones/planillas/ciudades", { params: { fecha } }),
 
-  excelPlanillaCiudad: (planilla: string) =>
-    api.get(`/gestiones/planillas/ciudades/${encodeURIComponent(planilla)}/excel`, { responseType: "blob" }),
+  excelPlanillaCiudad: (planilla: string, fecha_envio: string) =>
+    api.get(`/gestiones/planillas/ciudades/${encodeURIComponent(planilla)}/excel`, { params: { fecha_envio }, responseType: "blob" }),
 
-  enviarPlanillasCiudades: (planillas: string[], reenviar: boolean) =>
-    api.post<ResultadoEnvioCiudades>("/gestiones/planillas/ciudades/enviar", { planillas, reenviar }),
+  enviarPlanillasCiudades: (planillas: string[], reenviar: boolean, fecha_envio: string) =>
+    api.post<ResultadoEnvioCiudades>("/gestiones/planillas/ciudades/enviar", { planillas, reenviar, fecha_envio }),
 
   list: (params?: {
     planilla?: string;

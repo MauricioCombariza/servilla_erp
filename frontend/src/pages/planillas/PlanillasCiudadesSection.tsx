@@ -20,6 +20,8 @@ export function PlanillasCiudadesSection() {
   const { role, pageKeys } = useAuthStore();
   const puede = role === "administrador" || pageKeys.includes("planillas_ciudades_envio");
   const [fecha, setFecha] = useState(hoy);
+  // La que ve el courier en el correo y en el Excel. Sigue al día de creación hasta que se cambie.
+  const [fechaEnvio, setFechaEnvio] = useState(fecha);
   const [marcadas, setMarcadas] = useState<Set<string>>(new Set());
   const [errorExcel, setErrorExcel] = useState("");
   const qc = useQueryClient();
@@ -30,8 +32,8 @@ export function PlanillasCiudadesSection() {
     enabled: puede && !!fecha,
   });
   const enviar = useMutation({
-    mutationFn: (v: { planillas: string[]; reenviar: boolean }) =>
-      gestionesApi.enviarPlanillasCiudades(v.planillas, v.reenviar).then((r) => r.data),
+    mutationFn: (v: { planillas: string[]; reenviar: boolean; fechaEnvio: string }) =>
+      gestionesApi.enviarPlanillasCiudades(v.planillas, v.reenviar, v.fechaEnvio).then((r) => r.data),
     onSuccess: () => setMarcadas(new Set()),
     onSettled: () => qc.invalidateQueries({ queryKey: ["planillas-ciudades"] }),
   });
@@ -54,21 +56,22 @@ export function PlanillasCiudadesSection() {
     const repetidas = elegidas.filter((p) => p.enviada_en).map((p) => p.planilla);
     const faltan = elegidas.filter(incompleta).map((p) => `${p.planilla} (${p.guias} de ${p.guias_sco})`);
     const avisos = [
+      fechaEnvio !== fecha ? `La fecha de envío es distinta a la de creación (${fecha}).` : "",
       repetidas.length ? `Ya se habían enviado: ${repetidas.join(", ")}. Se enviarán otra vez.` : "",
       faltan.length ? `Con menos guías que en el SCO: ${faltan.join(", ")}.` : "",
     ].filter(Boolean);
-    if (confirm(["¿Enviar estas planillas?", ...lineas, ...avisos].join("\n\n")))
-      enviar.mutate({ planillas: elegidas.map((p) => p.planilla), reenviar: repetidas.length > 0 });
+    if (confirm([`¿Enviar estas planillas con fecha ${fechaEnvio}?`, ...lineas, ...avisos].join("\n\n")))
+      enviar.mutate({ planillas: elegidas.map((p) => p.planilla), reenviar: repetidas.length > 0, fechaEnvio });
   }
 
   async function descargar(p: PlanillaCiudad) {
     setErrorExcel("");
     try {
-      const r = await gestionesApi.excelPlanillaCiudad(p.planilla);
+      const r = await gestionesApi.excelPlanillaCiudad(p.planilla, fechaEnvio);
       const url = URL.createObjectURL(r.data as Blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${p.cod_men}_${p.planilla}_(${p.f_lleva.replace(/-/g, "")}).xlsx`;
+      a.download = `${p.cod_men}_${p.planilla}_(${fechaEnvio.replace(/-/g, "")}).xlsx`;
       a.click();
       URL.revokeObjectURL(url);
     } catch {
@@ -82,17 +85,31 @@ export function PlanillasCiudadesSection() {
         <h2 className="text-sm font-semibold text-gray-900 flex items-center gap-2">
           <Mail size={16} /> Planillas de ciudades
         </h2>
-        <label className="text-xs text-gray-600 flex items-center gap-2">
-          Día
-          <input
-            type="date" value={fecha} max={hoy()} disabled={enviar.isPending}
-            onChange={(e) => { setFecha(e.target.value); setMarcadas(new Set()); enviar.reset(); }}
-            className="border border-gray-300 rounded-lg px-3 py-1.5 text-sm"
-          />
-        </label>
+        <div className="flex items-center gap-x-4 gap-y-2 flex-wrap">
+          <label className="text-xs text-gray-600 flex items-center gap-2">
+            Día de creación
+            <input
+              type="date" value={fecha} max={hoy()} disabled={enviar.isPending}
+              onChange={(e) => {
+                setFecha(e.target.value); setFechaEnvio(e.target.value); setMarcadas(new Set()); enviar.reset();
+              }}
+              className="border border-gray-300 rounded-lg px-3 py-1.5 text-sm"
+            />
+          </label>
+          <label className="text-xs text-gray-600 flex items-center gap-2">
+            Fecha de envío
+            <input
+              type="date" value={fechaEnvio} disabled={enviar.isPending}
+              onChange={(e) => setFechaEnvio(e.target.value)}
+              className={`border rounded-lg px-3 py-1.5 text-sm ${fechaEnvio === fecha ? "border-gray-300" : "border-amber-400 bg-amber-50"}`}
+            />
+          </label>
+        </div>
       </div>
       <p className="text-xs text-gray-500 mb-3">
-        Planillas que salieron ese día para los courier. A cada uno le llega un correo con un Excel por planilla.
+        Planillas creadas ese día para los courier. A cada uno le llega un correo con un Excel por planilla.
+        La fecha de envío es la que sale en el correo y en el Excel; cámbiela si se despachan otro día. El correo sale
+        de inmediato.
         Los correos de cada courier se editan en Pendientes Entrega, columna Seguimiento.
       </p>
 
@@ -156,6 +173,7 @@ export function PlanillasCiudadesSection() {
                       {p.enviada_en ? (
                         <span className="text-green-700" title={p.enviada_a ?? undefined}>
                           Enviada el {new Date(p.enviada_en).toLocaleString("es-CO", { dateStyle: "short", timeStyle: "short" })}
+                          {p.enviada_con_fecha && p.enviada_con_fecha !== p.f_lleva && ` con fecha ${p.enviada_con_fecha}`}
                         </span>
                       ) : (
                         <span className="text-gray-400">Sin enviar</span>
@@ -163,7 +181,7 @@ export function PlanillasCiudadesSection() {
                     </td>
                     <td className="px-3 py-1.5 text-right">
                       <button
-                        onClick={() => descargar(p)} disabled={p.guias === 0} title="Descargar el Excel"
+                        onClick={() => descargar(p)} disabled={p.guias === 0 || !fechaEnvio} title="Descargar el Excel"
                         className="text-gray-500 hover:text-primary disabled:opacity-30"
                       >
                         <Download size={15} />
@@ -184,7 +202,7 @@ export function PlanillasCiudadesSection() {
             </button>
             <button
               onClick={confirmarEnvio}
-              disabled={elegidas.length === 0 || enviar.isPending || !lista.data?.configurado}
+              disabled={elegidas.length === 0 || !fechaEnvio || enviar.isPending || !lista.data?.configurado}
               className="ml-auto inline-flex items-center gap-1.5 bg-primary hover:bg-primary-hover text-white px-3 py-1.5 rounded-lg text-sm font-medium disabled:opacity-50"
             >
               <Mail size={15} /> {enviar.isPending ? "Enviando…" : `Enviar ${elegidas.length} planilla(s)`}
