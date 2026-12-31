@@ -124,6 +124,8 @@ async def test_queda_con_clave_y_no_ingresa_si_faltan_claves(directo):
     assert (await crear(directo)).status_code == 201
     g = (await _guias(db))[0]
     assert g.clave_arrastre == cifrado_s6.clave_arrastre(cifrado_s6.cargar(), "CLIENTE X", "123", "ANA MUNOZ")
+    assert g.dirdes1_ix == await db.scalar(text(f"SELECT {cifrado_s6.sql_indice_direccion("'cl 10  20 30 sur'")}"),
+                                           {"llave_indice": cifrado_s6.cargar().indice})
     await db.execute(text("UPDATE operacion.guias SET clave_arrastre = NULL WHERE serial = :s"), {"s": g.serial})
     r = await crear(directo, numero=900101)
     assert r.status_code == 409 and "clave del arrastre" in r.json()["detail"]

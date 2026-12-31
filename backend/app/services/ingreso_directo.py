@@ -84,14 +84,16 @@ async def cajas_por_sector(c: AsyncConnection, comentario: str) -> dict[str, str
 
 _SQL_GUIAS = text(f"""
     INSERT INTO operacion.guias (serial, origen, secuencia, orden, entidad, no_entidad, servicio, f_emi, f_rad, f_ven,
-        f_grab, nombred_c, identdes_c, dirdes1_c, dir_ori_c, teled1_c, identdes_ix, teled1_ix, clave_arrastre, llave_version,
+        f_grab, nombred_c, identdes_c, dirdes1_c, dir_ori_c, teled1_c, identdes_ix, teled1_ix, clave_arrastre, dirdes1_ix,
+        llave_version,
         dir_num, barrd1, ciudad1, dpto1, oficina, empresa, cod_sec, ruta, valor, peso_volum, est_his, comentario,
         retorno, cod_mot, ret_esc, cod_esc, datos_cliente)
     SELECT x.serial, 'erp', x.secuencia, :orden, x.entidad, :no_entidad, :servicio, :hoy, :f_rad, :f_ven, :hoy,
            {", ".join(f"pgp_sym_encrypt(nullif(x.{k}, ''), :llave, :opc)" for k in cifrado_s6.CIFRADAS)},
            hmac({cifrado_s6.sql_norm_cedula('x.identdes')}, :llave_indice, 'sha256'),
            hmac({cifrado_s6.sql_norm_telefono('x.teled1')}, :llave_indice, 'sha256'),
-           {cifrado_s6.sql_clave_arrastre(':no_entidad', 'x.identdes', 'x.nombred')}, :version,
+           {cifrado_s6.sql_clave_arrastre(':no_entidad', 'x.identdes', 'x.nombred')},
+           {cifrado_s6.sql_indice_direccion('x.dirdes1')}, :version,
            nullif(x.dir_num, ''), x.barrd1, x.ciudad1, x.dpto1, x.oficina, x.empresa, x.cod_sec, x.ruta,
            x.valor, x.peso, x.est_his, :comentario, x.retorno, x.motivo, x.retorno, x.motivo,
            nullif(jsonb_strip_nulls(jsonb_build_object(

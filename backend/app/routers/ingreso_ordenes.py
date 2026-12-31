@@ -82,7 +82,12 @@ async def guardar_layout(body: LayoutGuardar, db: AsyncSession = Depends(get_db)
 
 async def _revision(c: AsyncConnection, filas: list[Fila], destino, entidad: str, servicio: str,
                     sectores: dict[int, str], del_archivo: dict[int, list[str]]) -> Revision:
-    guias = await svc.revisar(c, filas, destino=destino, entidad=entidad, servicio=servicio, sectores=sectores)
+    try:
+        llaves = cifrado_s6.cargar()
+    except cifrado_s6.SinLlaves:
+        raise HTTPException(status_code=503, detail="El ingreso no está disponible (faltan las llaves de cifrado)")
+    guias = await svc.revisar(c, filas, destino=destino, entidad=entidad, servicio=servicio, sectores=sectores,
+                              llaves=llaves)
     return Revision(
         guias=[GuiaRevisada(numero=g.numero, datos=f.datos, sector=sectores.get(g.numero), cod_sec=g.cod_sec,
                             peso=g.peso, valor=float(g.valor), errores=g.errores, avisos=g.avisos,

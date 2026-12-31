@@ -180,12 +180,12 @@ async def _usados(c: AsyncConnection, filas: Sequence[Fila]) -> set[str]:
 
 
 async def revisar(c: AsyncConnection, filas: Sequence[Fila], *, destino: Destino, entidad: str,
-                  servicio: str, sectores: dict[int, str]) -> list[Guia]:
+                  servicio: str, sectores: dict[int, str], llaves: cifrado_s6.Llaves) -> list[Guia]:
     bogota = [f.datos.get("direccion", "") for f in filas if reglas.es_bogota(f.datos.get("ciudad"))]
     guias = preparar(
         filas, destino=destino, entidad=entidad, servicio=servicio, tarifas=await _tarifas(c),
         cundinamarca=await _cundinamarca(c), sectores=sectores, conocidas=await conocidas(c, bogota),
-        antes=await ingreso_arrastre.anteriores(c, bogota),
+        antes=await ingreso_arrastre.anteriores(c, bogota, llaves),
         seriales_usados=await _usados(c, filas) if destino == "serial_cliente" else ())
     if sectores:
         validos = await sectores_validos(c)
@@ -242,7 +242,8 @@ async def crear(c: AsyncConnection, e: Encabezado, filas: Sequence[Fila], *, sec
         await comprobar_numero(c, e.numero)
     if e.f_vence < e.f_radica:
         raise OrdenInvalida("La fecha de vencimiento es anterior a la de radicación")
-    guias = await revisar(c, filas, destino=e.destino, entidad=e.entidad, servicio=e.servicio, sectores=sectores)
+    guias = await revisar(c, filas, destino=e.destino, entidad=e.entidad, servicio=e.servicio, sectores=sectores,
+                          llaves=llaves)
     if not guias:
         raise OrdenInvalida("La orden no tiene guías")
     if malas := sum(bool(g.errores) for g in guias):
@@ -259,7 +260,7 @@ async def crear(c: AsyncConnection, e: Encabezado, filas: Sequence[Fila], *, sec
     if directa or settings.ingreso_arrastre:
         bogota = [g.datos["direccion"] for g in guias if reglas.es_bogota(g.datos["ciudad"])]
         vistas = await conocidas(c, bogota)
-        antes = await ingreso_arrastre.anteriores(c, bogota)
+        antes = await ingreso_arrastre.anteriores(c, bogota, llaves)
         numeros = [ingreso_arrastre.dir_num(g.datos["direccion"], g.datos["ciudad"], vistas, antes) for g in guias]
     ingreso = await c.scalar(text("""
         INSERT INTO operacion.ingreso_ordenes (destino, historico, prueba, entidad, servicio, cod_ser, comentario,
