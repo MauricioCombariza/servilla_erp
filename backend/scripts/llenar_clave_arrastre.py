@@ -16,7 +16,7 @@ import argparse
 import asyncio
 import time
 
-from sqlalchemy import text
+from sqlalchemy import TextClause, text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.database import engine
@@ -42,13 +42,14 @@ async def faltan(e: AsyncEngine) -> int:
 
 
 async def llenar(e: AsyncEngine, llaves: cifrado_s6.Llaves, *, lote: int = LOTE, pausa: float = 0.2,
-                 vacuum_cada: int = VACUUM_CADA) -> int:
+                 vacuum_cada: int = VACUUM_CADA, sql: TextClause = _LOTE) -> int:
+    """`sql`: el lote de otra columna (llenar_indice_direccion); devuelve n y ultimo."""
     total = desde = desde_vacuum = 0
     inicio = time.monotonic()
     while True:
         async with e.begin() as c:
             await c.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": CANDADO})
-            f = (await c.execute(_LOTE, {"version": llaves.version, "llave": llaves.cifrado,
+            f = (await c.execute(sql, {"version": llaves.version, "llave": llaves.cifrado,
                                          "llave_indice": llaves.indice, "desde": desde, "lote": lote})).one()
         if not f.n:
             break

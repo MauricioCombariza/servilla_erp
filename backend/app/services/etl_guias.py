@@ -91,7 +91,7 @@ CLIENTE = (
 INDICES = tuple(cifrado_s6.INDICES)
 CARGA = [
     "serial", *(n for n in COLUMNAS if n not in CIFRADAS),
-    *(f"{n}_c" for n in CIFRADAS), *(f"{n}_ix" for n in INDICES), "clave_arrastre", "llave_version",
+    *(f"{n}_c" for n in CIFRADAS), *(f"{n}_ix" for n in INDICES), "clave_arrastre", "dirdes1_ix", "llave_version",
     "datos_cliente", "tabla_legacy", "recno_legacy", "hash_legacy",
 ]
 _NORMALIZA = {"cedula": cifrado_s6.sql_norm_cedula, "telefono": cifrado_s6.sql_norm_telefono}
@@ -181,6 +181,8 @@ def _select_candidatas(tabla: str, cols: dict[str, str], con_desde: bool) -> str
     # Sin `reusa`: la de una guía que todavía no la tiene se calcula aquí
     clave = f"""CASE WHEN g.clave_arrastre IS NOT NULL THEN g.clave_arrastre WHEN {valido} THEN
                 {cifrado_s6.sql_clave_arrastre(exprs['no_entidad'], exprs['identdes'], exprs['nombred'])} END"""
+    direccion = f"""CASE WHEN g.dirdes1_ix IS NOT NULL THEN g.dirdes1_ix WHEN {valido} THEN
+                    {cifrado_s6.sql_indice_direccion(exprs['dirdes1'])} END"""
     cliente = [c for c in CLIENTE if c in cols]
     pares = [
         f"'{c}_c', encode({cifra('l.' + _id(c) + '::text')}, 'base64')" if c in CLIENTE_CIFRADAS
@@ -195,7 +197,7 @@ def _select_candidatas(tabla: str, cols: dict[str, str], con_desde: bool) -> str
         INSERT INTO _cand ({_lista(CARGA)}, valido, cifrada)
         SELECT NULLIF(btrim(l.{_id('serial')}::text), ''),
                {', '.join(exprs[n] for n in COLUMNAS if n not in CIFRADAS)},
-               {', '.join(cifradas)}, {', '.join(indices)}, {clave}, :version,
+               {', '.join(cifradas)}, {', '.join(indices)}, {clave}, {direccion}, :version,
                {datos}, :tabla, l._recno, l._hash,
                {valido},
                g.id IS NULL AND {valido}
@@ -361,6 +363,13 @@ async def _aplicar(c: AsyncConnection, res: Resultado, llaves: Llaves) -> None:
         UPDATE operacion.guias g SET clave_arrastre = {cifrado_s6.sql_clave_arrastre_cifrada('g')}
           FROM _ganadores w
          WHERE w.serial = g.serial AND w.clave_arrastre IS NULL AND g.clave_arrastre IS NULL
+           AND g.origen = 'sco' AND g.llave_version = :version
+    """), {"llave": llaves.cifrado, "llave_indice": llaves.indice, "version": llaves.version})
+    await c.execute(text(f"""
+        UPDATE operacion.guias g
+           SET dirdes1_ix = {cifrado_s6.sql_indice_direccion('pgp_sym_decrypt(g.dirdes1_c, :llave)')}
+          FROM _ganadores w
+         WHERE w.serial = g.serial AND w.dirdes1_ix IS NULL AND g.dirdes1_ix IS NULL AND g.dirdes1_c IS NOT NULL
            AND g.origen = 'sco' AND g.llave_version = :version
     """), {"llave": llaves.cifrado, "llave_indice": llaves.indice, "version": llaves.version})
     r = await c.execute(text("""

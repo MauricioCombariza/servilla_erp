@@ -120,7 +120,7 @@ async def comparar(c: AsyncConnection | AsyncSession, orden: int,
     original = [g.dir_ori or g.dirdes1 for g in guias]
     bogota = [d for d, g in zip(original, guias) if reglas_ingreso.es_bogota(g.ciudad1)]
     vistas = await ingreso_ordenes.conocidas(c, bogota)
-    antes = await ingreso_arrastre.anteriores(c, bogota)
+    antes = await ingreso_arrastre.anteriores(c, bogota, llaves)
     guias = [replace(g, dir_num=ingreso_arrastre.dir_num(d, g.ciudad1, vistas, antes)) for d, g in zip(original, guias)]
 
     f_emi = await c.scalar(text(f"""SELECT min(f_emi) FROM legacy.{tabla}

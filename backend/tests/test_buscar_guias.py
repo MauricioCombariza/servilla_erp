@@ -20,7 +20,7 @@ URL = "/api/buscar/paquete"
 @pytest.fixture(autouse=True)
 async def preparar(limpio, monkeypatch):  # noqa: F811
     await _sql("ALTER TABLE legacy.guia9901 ADD COLUMN identdes text, ADD COLUMN teled1 text, "
-               "ADD COLUMN dirdes1 text, ADD COLUMN ciudad1 text, ADD COLUMN cod_esc text")
+               "ADD COLUMN IF NOT EXISTS dirdes1 text, ADD COLUMN ciudad1 text, ADD COLUMN cod_esc text")
     await fila("guia9901", 1, "9003860413", A25, nombred="MARÍA PÉREZ", identdes="1.023.456-7",
                teled1="+57 310 555 1234", dirdes1="CL 63 # 27-12", ciudad1="BOGOTA", cod_esc="E")
     await fila("guia9901", 2, "9003860999", C26, nombred="LUIS ROJAS", identdes="1023456-7", teled1="3105551234")

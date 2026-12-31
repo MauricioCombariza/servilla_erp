@@ -118,6 +118,13 @@ def sql_clave_arrastre_cifrada(alias: str) -> str:
                               f"pgp_sym_decrypt({alias}.nombred_c, :llave)")
 
 
+def sql_indice_direccion(expr: str) -> str:
+    """HMAC de la dirección como se compara: mayúsculas y un solo espacio. NULL si está vacía. Usa :llave_indice.
+    Se calcula siempre en Postgres, al guardar y al buscar, para que haya una sola regla."""
+    normal = f"NULLIF(upper(btrim(regexp_replace({expr}, '\\s+', ' ', 'g'))), '')"
+    return f"hmac('direccion' || chr(31) || {normal}, :llave_indice, 'sha256')"
+
+
 # ── Búsqueda y detalle ───────────────────────────────────────────────────────────
 
 async def buscar_por_cedula(c: AsyncConnection, llaves: Llaves, cedula: str) -> list[str]:

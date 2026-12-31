@@ -15,7 +15,7 @@ from sqlalchemy import text
 from app.config import settings
 from app.database import engine
 from app.services import cifrado_s6, etl_guias
-from scripts import llenar_clave_arrastre
+from scripts import llenar_clave_arrastre, llenar_indice_direccion
 
 # Llaves solo de prueba (S6): las reales viven en /run/secrets del VPS
 LLAVES = cifrado_s6.Llaves(cifrado="prueba-cifrado-" + "c" * 40, indice="prueba-indice-" + "i" * 40)
@@ -26,7 +26,7 @@ _EXTRA = "_recno integer PRIMARY KEY, _hash bigint NOT NULL, _borrado boolean NO
          "_visto_en timestamptz NOT NULL DEFAULT now()"
 _TABLAS = {
     "guia9901": "serial text, f_emi date, f_grab date, f_ret date, orden text, nombred text, "
-                "valor numeric, entidad numeric, contenido text",
+                "valor numeric, entidad numeric, contenido text, dirdes1 text, dir_num text",
     "guia9902": "serial text, f_emi date, f_ret date, orden text, nombred text, valor text, nom_bcs text",
 }
 
@@ -376,3 +376,47 @@ async def test_repetida_guardada_sin_clave_la_recibe_al_ganar():
     await correr()
     g = (await guias())["S1"]
     assert (g["f_emi"], g["clave_arrastre"]) == (A25, clave("", "", "VIEJA"))
+
+
+# ── Índice de la dirección (migración 090) ───────────────────────────────────────
+
+async def _ix(direccion: str) -> bytes:
+    return (await _sql(f"SELECT {cifrado_s6.sql_indice_direccion('CAST(:d AS text)')}", d=direccion,
+                       llave_indice=LLAVES.indice)).scalar()
+
+
+async def test_indice_de_la_direccion():
+    await fila("guia9901", 1, "S1", A25, dirdes1="Av 1 de  Mayo 52 34 ")
+    await fila("guia9901", 2, "S2", A25, dirdes1="  ")
+    await correr()
+    g = await guias()
+    assert g["S1"]["dirdes1"] is None and g["S1"]["dirdes1_ix"] == await _ix("AV 1 DE MAYO 52 34") is not None
+    assert g["S2"]["dirdes1_ix"] is None
+    await fila("guia9901", 1, "S1", A25, dirdes1="CL 1 2 3")
+    await correr()
+    assert (await guias())["S1"]["dirdes1_ix"] == await _ix("CL 1 2 3")
+
+
+async def test_llenar_el_indice_solo_en_las_que_se_consultan():
+    hoy, n = date.today(), "1" * 18
+    for i, (f, num) in enumerate([(hoy, n), (hoy, n), (hoy, "123"), (A25, n)], start=1):
+        await fila("guia9901", i, f"S{i}", f, dirdes1=f"AV {i}", dir_num=num)
+    await correr()
+    antes = await guias()
+    await _sql("UPDATE operacion.guias SET dirdes1_ix = NULL")
+    assert await llenar_indice_direccion.faltan(engine) == 2
+    assert await llenar_clave_arrastre.llenar(engine, LLAVES, lote=1, pausa=0, sql=llenar_indice_direccion.SQL_LOTE) == 2
+    g = await guias()
+    assert (g["S1"], g["S2"]) == (antes["S1"], antes["S2"])
+    assert g["S3"]["dirdes1_ix"] is None and g["S4"]["dirdes1_ix"] is None
+    assert await llenar_indice_direccion.faltan(engine) == 0
+
+
+async def test_repetida_guardada_sin_indice_lo_recibe_al_ganar():
+    await fila("guia9901", 1, "S1", A25, dirdes1="AV 1")
+    await fila("guia9902", 1, "S1", B25)
+    await correr()
+    await _sql("UPDATE operacion.guias_conflictos SET datos = datos - 'dirdes1_ix'")
+    await fila("guia9902", 1, "S1", B25, borrado=True)
+    await correr()
+    assert (await guias())["S1"]["dirdes1_ix"] == await _ix("AV 1")

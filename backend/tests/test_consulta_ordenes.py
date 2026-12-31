@@ -42,7 +42,7 @@ db = pytest.mark.skipif(settings.environment != "test", reason="borra tablas: so
 
 @pytest.fixture
 async def guias(limpio, monkeypatch):  # noqa: F811
-    await _sql("ALTER TABLE legacy.guia9901 ADD COLUMN no_entidad text, ADD COLUMN dirdes1 text, "
+    await _sql("ALTER TABLE legacy.guia9901 ADD COLUMN no_entidad text, ADD COLUMN IF NOT EXISTS dirdes1 text, "
                "ADD COLUMN cod_men text, ADD COLUMN retorno text, ADD COLUMN ret_esc text, "
                "ADD COLUMN motivo text, ADD COLUMN cod_sec text, ADD COLUMN planilla text, ADD COLUMN lot_esc text")
     f = date(2026, 11, 2)

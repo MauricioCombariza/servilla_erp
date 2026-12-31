@@ -37,9 +37,11 @@ def _calculado(direccion: str) -> str:
     return dir_num_sco(direccion) or calcular_fila("", direccion).dir_num or ""
 
 
-async def anteriores(c: AsyncConnection, direcciones: Sequence[str]) -> dict[str, str]:
+async def anteriores(c: AsyncConnection, direcciones: Sequence[str],
+                     llaves: cifrado_s6.Llaves) -> dict[str, str]:
     """Para las direcciones que no se entienden (AV 1 DE MAYO …): el dir_num que les puso el SCO cuando la
-    misma dirección llegó antes. Se busca como llegó y abreviada, que es como queda en dirdes1."""
+    misma dirección llegó antes. Se busca como llegó y abreviada, que es como queda en dirdes1. Va por el índice
+    ciego: la dirección está cifrada."""
     buscar: dict[str, str] = {}
     for d in direcciones:
         if d and len(_calculado(d)) != 18:
@@ -47,14 +49,14 @@ async def anteriores(c: AsyncConnection, direcciones: Sequence[str]) -> dict[str
                 buscar.setdefault(clave(forma), clave(d))
     if not buscar:
         return {}
-    filas = await c.execute(text("""
-        SELECT upper(regexp_replace(btrim(dirdes1), '\\s+', ' ', 'g')) AS d, btrim(dir_num) AS n, count(*) AS veces
-          FROM operacion.guias
-         WHERE upper(regexp_replace(btrim(dirdes1), '\\s+', ' ', 'g')) = ANY(CAST(:d AS text[]))
-           AND btrim(dir_num) ~ '^[0-9]{18}$'
-           AND f_emi > current_date - make_interval(months => :m)
+    filas = await c.execute(text(f"""
+        WITH b AS (SELECT d, {cifrado_s6.sql_indice_direccion('d')} AS ix FROM unnest(CAST(:d AS text[])) AS d)
+        SELECT b.d, btrim(g.dir_num) AS n, count(*) AS veces
+          FROM b JOIN operacion.guias g ON g.dirdes1_ix = b.ix
+         WHERE btrim(g.dir_num) ~ '^[0-9]{{18}}$'
+           AND g.f_emi > current_date - make_interval(months => :m)
          GROUP BY 1, 2 ORDER BY veces DESC, n
-    """), {"d": sorted(buscar), "m": MESES_ANTERIORES})
+    """), {"d": sorted(buscar), "m": MESES_ANTERIORES, "llave_indice": llaves.indice})
     salida: dict[str, str] = {}
     for f in filas:
         salida.setdefault(buscar[f.d], f.n)
@@ -117,7 +119,7 @@ async def pedir(c: AsyncConnection, ingreso: int, *, conocidas, llaves: cifrado_
         raise NoSePuede("No están todas las guías de la orden en el ERP: corre arrastre en el SCO")
     bogota = [f.direccion for f in filas if reglas.es_bogota(f.ciudad)]
     vistas = await conocidas(c, bogota)
-    antes = await anteriores(c, bogota)
+    antes = await anteriores(c, bogota, llaves)
     numeros = [dir_num(f.direccion, f.ciudad, vistas, antes) for f in filas]
     return await enviar(c, ingreso, armar(o.orden, o.historico, o.prueba, numeros),
                         llave_salida=llave_salida, usuario_id=usuario_id)

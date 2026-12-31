@@ -3,6 +3,7 @@ import pytest
 from sqlalchemy import text
 
 from app.config import settings
+from app.services import cifrado_s6
 from app.services.ingreso_arrastre import armar, dir_num, estado
 from app.services.sector_sobres import dir_num_sco
 from tests.test_ingreso_api import LLAVE, api, crear, filas  # noqa: F401  (api es la fixture)
@@ -107,14 +108,24 @@ async def test_anular_tambien_quita_el_arrastre(api, monkeypatch):
     assert not await db.scalar(text("SELECT count(*) FROM puente.arrastre_salida WHERE ingreso_id = :i"), {"i": i})
 
 
+async def _llego(db, serial, direccion, n):
+    """Una guía anterior como la deja el ETL: la dirección solo cifrada y con su índice."""
+    ll = cifrado_s6.cargar()
+    await db.execute(text(f"""
+        INSERT INTO operacion.guias (serial, tabla_legacy, recno_legacy, hash_legacy, dirdes1_c, dirdes1_ix, llave_version,
+                                     dir_num, f_emi)
+        VALUES (:s, 'guia8853', CAST(:r AS integer), 1, pgp_sym_encrypt(CAST(:d AS text), :llave),
+                {cifrado_s6.sql_indice_direccion('CAST(:d AS text)')}, :v, :n, current_date)"""),
+                     {"s": serial, "r": int(serial[-3:]), "d": direccion, "llave": ll.cifrado,
+                      "llave_indice": ll.indice, "v": ll.version, "n": n})
+
+
 async def test_direccion_que_no_se_entiende_toma_el_numero_anterior(api, monkeypatch):
     monkeypatch.setattr(settings, "ingreso_arrastre", True)
     _, _, db = api
     n = "211111111111111111"
-    await db.execute(text("""INSERT INTO operacion.guias (serial, tabla_legacy, recno_legacy, hash_legacy, dirdes1, dir_num, f_emi)
-                             VALUES ('9900000001', 'guia8853', 1, 1, 'AV 1 DE MAYO 52 34  SUR', :n, current_date),
-                                    ('9900000002', 'guia8853', 2, 2, 'AV 1 DE MAYO 52 34 SUR', '', current_date)"""),
-                     {"n": n})
+    await _llego(db, "9900000001", "Av 1 de Mayo 52 34  SUR", n)
+    await _llego(db, "9900000002", "AV 1 DE MAYO 52 34 SUR", "")
     r = await crear(api, filas=filas({"direccion": "AV 1 DE MAYO 52 34 SUR"}, {"direccion": "AV 1 DE MAYO 99 99 SUR"}))
     archivo = await db.scalar(text("SELECT pgp_sym_decrypt_bytea(archivo_c, :k) FROM puente.arrastre_salida"
                                    " WHERE ingreso_id = :i"), {"k": LLAVE, "i": r.json()["id"]})
@@ -124,9 +135,7 @@ async def test_direccion_que_no_se_entiende_toma_el_numero_anterior(api, monkeyp
 async def test_revisar_pone_el_sector_con_que_llego_antes(api):
     client, cab, db = api
     n = dir_num_sco("CL 10 20 30 SUR")
-    await db.execute(text("""INSERT INTO operacion.guias (serial, tabla_legacy, recno_legacy, hash_legacy, dirdes1, dir_num, f_emi)
-                             VALUES ('9900000003', 'guia8853', 3, 3, 'AV 1 DE MAYO 52 34 SUR', :n, current_date)"""),
-                     {"n": n})
+    await _llego(db, "9900000003", "AV 1 DE MAYO 52 34 SUR", n)
     pedir = {"destino": "general", "filas": filas({"direccion": "AV 1 DE MAYO 52 34 SUR"},
                                                    {"direccion": "AV 1 DE MAYO 99 99 SUR"},
                                                    {"direccion": "CL 10 20 30 SUR"})}
